@@ -89,3 +89,31 @@ static inline void medtrum_serial_advert_bytes(const uint8_t sn[4], uint8_t out[
     out[2] = sn[1];
     out[3] = sn[0];
 }
+
+/* A new serial in the same model class as the current one, from a caller's seed:
+ * pick a type inside that model's million, then invert the decrypt the app
+ * applies (medtrum_simple_crypt is its inverse, pinned in serial_tests).
+ *
+ * The panel's button seeds this with esp_random(); the seeds in the tests make
+ * the result reproducible. A different serial is a different base to the app,
+ * which is what a test uses to make it forget. */
+static inline bool medtrum_serial_generate(uint32_t seed, const uint8_t current[4], uint8_t out[4]) {
+    if (!medtrum_serial_valid(current)) {
+        return false; /* no model to keep */
+    }
+    uint32_t word = ((uint32_t)current[0] << 24) | ((uint32_t)current[1] << 16) |
+                    ((uint32_t)current[2] << 8) | current[3];
+    uint32_t type = medtrum_simple_decrypt(word);
+    uint32_t base = type - type % 1000000u;
+    uint32_t want = base + seed % 1000000u;
+    if (want == type) {
+        want = base + (want - base + 1u) % 1000000u;
+    }
+    uint32_t next = medtrum_simple_crypt(want);
+    out[0] = (uint8_t)(next >> 24);
+    out[1] = (uint8_t)(next >> 16);
+    out[2] = (uint8_t)(next >> 8);
+    out[3] = (uint8_t)next;
+    return memcmp(out, current, 4) != 0 &&
+           strcmp(medtrum_serial_model(out), medtrum_serial_model(current)) == 0;
+}
