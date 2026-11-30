@@ -233,8 +233,9 @@
     <div class="row">
       <div><label for="msnIn">Base serial (enter this in the app)</label><input id="msnIn" maxlength="8" autocomplete="off" placeholder="4A12D828"></div>
       <div style="flex:0"><button class="primary" id="msnSet">Set serial</button></div>
+      <div style="flex:0"><button id="msnNew">New serial</button></div>
     </div>
-    <div class="muted" style="margin-top:8px">Type this exact string in the app when it asks for the base serial: 4A12D828 is a 200U base (MD0201), 52DF1614 a 300U base (MD8301). The advertisement carries it reversed (28 D8 12 4A), which is the form the app matches on; the string above stays the one you type. A serial the app cannot derive a model from is refused here.</div>
+    <div class="muted" style="margin-top:8px">Type this exact string in the app when it asks for the base serial: 4A12D828 is a 200U base (MD0201), 52DF1614 a 300U base (MD8301). The advertisement carries it reversed (28 D8 12 4A), which is the form the app matches on; the string above stays the one you type. A serial the app cannot derive a model from is refused here. <strong>New serial</strong> makes a fresh one in the same model: a different serial is a different base, so the app forgets the one it paired with.</div>
   </section>
 
   <section class="card" aria-labelledby="mh-res">
@@ -670,6 +671,7 @@ async function send(body, done){
 
 $('modelSet').onclick = ()=>{ edited.modelIn=false; send({command:'medtrumSetModel', units:+$('modelIn').value}, 'Model set'); };
 $('snSet').onclick = ()=>{ edited.snIn=false; send({command:'medtrumSetSerial', sn:$('snIn').value.trim().toUpperCase()}, 'Serial set'); };
+$('snNew').onclick = ()=>{ edited.snIn=false; send({command:'medtrumNewSerial'}, 'New serial: the app must forget this base'); };
 $('resSet').onclick = ()=>{ edited.resIn=false; send({command:'medtrumSetReservoir', units:+$('resIn').value}, 'Reservoir set'); };
 $('stateSet').onclick = ()=>{ edited.stateIn=false; send({command:'medtrumSetState', state:+$('stateIn').value}, 'State set'); };
 $('faultSet').onclick = ()=>{ const c=+$('faultIn').value;

@@ -71,11 +71,41 @@ static void test_advert_bytes(void) {
     CHECK(back[0] == 0x52 && back[1] == 0xDF && back[2] == 0x16 && back[3] == 0x14);
 }
 
+/* A generated serial keeps the model the current one names, validates in the
+ * app, and is never the same serial again. */
+static void test_generate(void) {
+    uint8_t cur200[4] = {0x4A, 0x12, 0xD8, 0x28}; /* MD0201 */
+    uint8_t cur300[4] = {0x52, 0xDF, 0x16, 0x14}; /* MD8301 */
+    uint8_t out[4];
+
+    for (uint32_t seed = 0; seed < 5; seed++) {
+        CHECK(medtrum_serial_generate(seed * 2654435761u, cur200, out));
+        CHECK(medtrum_serial_valid(out));
+        CHECK(strcmp(medtrum_serial_model(out), "MD0201") == 0);
+        CHECK(memcmp(out, cur200, 4) != 0);
+    }
+    CHECK(medtrum_serial_generate(7u, cur300, out));
+    CHECK(strcmp(medtrum_serial_model(out), "MD8301") == 0);
+    CHECK(memcmp(out, cur300, 4) != 0);
+
+    /* The same seed twice is the same serial: the button's randomness is the
+     * caller's, and a test can reproduce it. */
+    uint8_t again[4];
+    CHECK(medtrum_serial_generate(12345u, cur200, out));
+    CHECK(medtrum_serial_generate(12345u, cur200, again));
+    CHECK(memcmp(out, again, 4) == 0);
+
+    /* A serial the app cannot read a model from has no model to keep. */
+    uint8_t bad[4] = {0x28, 0xD8, 0x12, 0x4A};
+    CHECK(!medtrum_serial_generate(1u, bad, out));
+}
+
 int main(void) {
     test_advert_bytes();
     test_accepted();
     test_rejected_by_the_app();
     test_parse_rejects();
+    test_generate();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

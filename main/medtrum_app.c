@@ -16,6 +16,7 @@
 #include <sys/time.h>
 
 #include "app.h"
+#include "esp_random.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "freertos/FreeRTOS.h"
@@ -389,6 +390,24 @@ const char *medtrum_app_command(const char *body)
             save_state();
             advertise_now();
         });
+    } else if (strcmp(cmd, "medtrumNewSerial") == 0) {
+        /* A fresh serial in the model the current one names. A different serial
+         * is a different base to the app, which is how a test makes it forget:
+         * the pairing it holds no longer matches what the advertisement says. */
+        uint8_t sn[4];
+        bool ok = false;
+        LOCKED(ok = medtrum_serial_generate(esp_random(), patch.sn, sn));
+        if (!ok) {
+            return "cannot make a new serial from this one";
+        }
+        LOCKED({
+            memcpy(patch.sn, sn, 4);
+            patch.authenticated = false;
+            save_state();
+            advertise_now();
+        });
+        ESP_LOGW(TAG, "new base serial %02X%02X%02X%02X (%s)", sn[0], sn[1], sn[2], sn[3],
+                 medtrum_serial_model(sn));
     } else if (strcmp(cmd, "medtrumSetModel") == 0) {
         if (!json_number(body, "units", &v) || (v != 200 && v != 300)) {
             return "units is 200 or 300";

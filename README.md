@@ -127,6 +127,11 @@ clears the saved network, `POST /settings/reboot` restarts, and
 `POST /setup/wifi` saves the same network as `/wifi`, and
 `POST /setup/dismiss` sets the dismissal cookie.
 
+On the Medtrum base, `POST /patch` takes `medtrumSetSerial` (8 hex digits the
+app accepts), `medtrumNewSerial` (a fresh one in the same model, so the app
+forgets the base it paired with), `medtrumSetModel`, `medtrumSetReservoir`,
+`medtrumSetState`, `medtrumSetFault`, `medtrumCrash` and `medtrumReset`.
+
 ## Captive portal
 
 With no saved network (or after the saved one cannot be reached), the board
