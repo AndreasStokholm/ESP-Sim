@@ -165,12 +165,15 @@
         <dt>Device changes</dt><dd id="airChanges">—</dd>
         <dt>App key check</dt><dd id="airKeyState">—</dd>
         <dt>Records</dt><dd id="airRecords">—</dd>
+        <dt>Raw values</dt><dd id="airValues">—</dd>
         <dt>Sensor clock</dt><dd id="airClock">—</dd>
         <dt>Read-only guard</dt><dd id="airGuard">—</dd>
       </dl>
       <div class="row">
         <div><label for="airSerialIn">Serial for a new sensor (blank: a made-up ZZSIM one)</label><input id="airSerialIn" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ZZSIM0012345"></div>
         <div><label for="airPinIn">PIN (blank: random)</label><input id="airPinIn" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="123456"></div>
+        <div id="airReplayRow" hidden style="flex:0;display:flex;gap:8px;align-items:center"><label style="display:flex;gap:6px;align-items:center;margin:0;font-size:14px;color:var(--fg)"><input type="checkbox" id="airReplayIn"> Replay the built-in recording</label>
+          <label for="airAheadIn" style="margin:0">from</label><input type="number" id="airAheadIn" min="0" max="143" step="1" value="0" style="width:70px"><span class="muted">records ago</span></div>
         <div style="flex:0"><button class="primary" id="airNew">Start a new Air</button></div>
         <div style="flex:0"><button id="airPinSet">Set PIN</button></div>
       </div>
@@ -431,6 +434,7 @@ document.querySelectorAll('#cgmSel button').forEach(b=>b.onclick=()=>{
 function airNew(){
   const body = {command:'cgmNew', kind:10, serial:$('airSerialIn').value.trim().toUpperCase()};
   const pin = $('airPinIn').value.trim(); if(pin) body.pin = +pin;
+  if($('airReplayIn').checked){ body.replay = true; body.ahead = Math.max(0, Math.min(143, +$('airAheadIn').value|0)); }
   cgmSend(body, 'Started a CareSens Air (simulated)');
 }
 $('airNew').onclick = ()=>{ if(!sure('Start a new CareSens Air? The bond and the records start again.')) return; airNew(); };
@@ -460,6 +464,8 @@ function showAir(a, now){
   const ks = {none:'no C0 01 yet', passed:'passed', failed:'FAILED (no records on that link)', skipped:'skipped: no key entered', legacy:'none (software below 1.4)'};
   $('airKeyState').textContent = (ks[a.keyCheck]||a.keyCheck)+' · key '+(a.keySet ? 'set' : 'not set');
   $('airRecords').textContent = a.stored ? a.stored+' stored, '+a.firstSeq+' to '+a.lastSeq : 'none yet';
+  $('airValues').textContent = a.replay ? 'replaying the built-in recording ('+a.replayRecords+' records)' : 'synthetic (from the glucose below)';
+  $('airReplayRow').hidden = !a.replayAvailable;
   $('airClock').textContent = (a.clockSynced ? 'synced (C3 02)' : 'not synced: seconds since start')+(a.started ? ' · started (C0 02)' : '');
   $('airGuard').textContent = a.guardCount ? a.guardCount+': '+a.guardLast : 'nothing refused';
   const set=(id,v)=>{ if(!cgmEdited[id] && document.activeElement!==$(id)){ const e=$(id); if(e.type==='checkbox') e.checked=v; else e.value=v; } };

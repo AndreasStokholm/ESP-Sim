@@ -26,6 +26,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "air_replay.h"
+
 /* The ten characteristics Juggluco uses, all c4deXXXX-5a9d-11e9-8647-d663bd873d93. */
 typedef enum {
     AIR_CHR_INFO1 = 0,    /* 7e96, under service 7bda: read only in Juggluco's debug path */
@@ -62,7 +64,7 @@ static inline bool air_chr_secure(air_chr_t c)
 #define AIR_CONNS 2
 #define AIR_PREVIOUS 4       /* earlier bond holders remembered for "switching back fails" */
 #define AIR_SESSION (15 * 86400)
-#define AIR_STATE_VERSION 1
+#define AIR_STATE_VERSION 2 /* 2: the replay flag */
 
 /* The synthetic glucose-to-ADC mapping (NOT the vendor's): adc = BASE + PER * mg/dL. */
 #define AIR_ADC_BASE 1000
@@ -114,6 +116,10 @@ typedef struct {
     uint16_t n_rec;
     air_rec_t rec[AIR_STORE];
     uint32_t last_seq; /* the newest record made, stored or skipped */
+    /* Replaying a recorded session (air_replay.h) instead of the synthetic
+     * values: its sensor info, start values and raw values. Record k of the
+     * recording is this sensor's record k. */
+    bool replay;
 } air_state_t;
 
 #define AIR_ACCEPT_START 0x01 /* C0 02: set app info / start */
@@ -183,6 +189,7 @@ typedef struct {
     int64_t adv_lost_since; /* the radio stopped advertising without a connect event: since then */
     air_bond_t last_bond;
     int64_t last_bond_t;
+    const air_replay_t *replay_data; /* built into the firmware, or NULL */
 } air_t;
 
 #define AIR_KEY_NONE 0    /* no C0 01 yet */
@@ -230,6 +237,13 @@ void air_set_switches(air_t *a, bool gap, bool crc_error, bool ended);
 void air_set_rules(air_t *a, uint8_t device_changes, bool refuse_previous, bool same_repair_counts, uint8_t max_conns);
 void air_set_behaviour(air_t *a, uint8_t sw, uint8_t accept, bool push_held, uint8_t handshake_result);
 void air_forget_bond(air_t *a, bool reset_changes); /* the slot empties (and the counter, if asked) */
+/* The recorded session this firmware carries (NULL: none). */
+void air_set_replay_data(air_t *a, const air_replay_t *r);
+/* After air_new_sensor: replay the recording from its first record, the
+ * sensor started `ahead` records ago (0-143: that many are there at once, for
+ * backfill). False: no recording in this firmware. */
+bool air_start_replay(air_t *a, uint16_t ahead);
+bool air_replaying(const air_t *a);
 void air_reset(air_t *a);                           /* CD 02 to the link, and the bond forgotten */
 size_t air_status_json(const air_t *a, char *out, size_t cap); /* an object, no key material */
 const char *air_bond_name(air_bond_t b);
@@ -245,6 +259,14 @@ bool air_auth_frame(const uint8_t key[AIR_KEY_LEN], const char *serial, uint8_t 
 void air_info_blob(const air_state_t *st, bool corrupt, uint8_t out[AIR_INFO_LEN]);
 /* A C5 01 record frame. */
 size_t air_record_frame(const air_state_t *st, const air_rec_t *r, uint8_t out[AIR_RECORD_LEN]);
+/* The same from a recording: its raw values and temperature for record r->seq. */
+size_t air_replay_frame(const air_state_t *st, const air_replay_t *rp, const air_rec_t *r,
+                        uint8_t out[AIR_RECORD_LEN]);
+/* The sensor info with the recording's info first. */
+void air_replay_info_blob(const air_replay_t *rp, bool corrupt, uint8_t out[AIR_INFO_LEN]);
+/* The C2 chunk payload sizes: 72, 157, 205, 205, 87 (Juggluco copies the
+ * first 72, 157 and 205 into the calculation's device info). */
+extern const uint16_t air_info_chunks[5];
 /* The synthetic ADC value of sample i (0..29) of a record. */
 uint16_t air_adc(const air_rec_t *r, int i);
 /* The sensor's clock now. */

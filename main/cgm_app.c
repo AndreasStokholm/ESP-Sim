@@ -24,6 +24,11 @@ static const char *TAG = "cgm";
 
 static cgm_t cgm;
 static air_t air;
+static air_replay_t replay; /* the recording built in, if any (AIR_REPLAY_DIR) */
+#ifdef AIR_REPLAY_EMBEDDED
+extern const uint8_t air_replay_bin_start[] asm("_binary_air_replay_bin_start");
+extern const uint8_t air_replay_bin_end[] asm("_binary_air_replay_bin_end");
+#endif
 static SemaphoreHandle_t mu;
 
 static int64_t now_s(void *ctx)
@@ -136,6 +141,17 @@ void cgm_app_start(void)
         air_state_fresh(&as, NULL, 0, (int64_t)time(NULL));
     }
     air_init(&air, &as, &air_io, st.kind == CGM_AIR);
+#ifdef AIR_REPLAY_EMBEDDED
+    if (air_replay_open(&replay, air_replay_bin_start, (size_t)(air_replay_bin_end - air_replay_bin_start))) {
+        air_set_replay_data(&air, &replay);
+        ESP_LOGI(TAG, "CareSens Air: a recording of %u records is built in, for replay", (unsigned)replay.count);
+    } else {
+        ESP_LOGE(TAG, "CareSens Air: the built-in recording is not a replay file: synthetic values only");
+        air_set_replay_data(&air, NULL);
+    }
+#else
+    air_set_replay_data(&air, NULL);
+#endif
     uint8_t key[AIR_KEY_LEN];
     if (store_load_air_key(key)) {
         air_set_key(&air, key);
@@ -427,9 +443,17 @@ const char *cgm_app_command(const char *body)
         }
         if (a == CGM_AIR) {
             char serial[AIR_SERIAL_LEN + 2] = "";
-            long pin = 0;
+            long pin = 0, ahead = 0;
+            bool want_replay = json_bool(body, "replay", false);
             json_str(body, "serial", serial, sizeof serial);
             json_number(body, "pin", &pin);
+            json_number(body, "ahead", &ahead);
+            if (want_replay && !air.replay_data) {
+                return "this firmware has no recording to replay (built without AIR_REPLAY_DIR)";
+            }
+            if (ahead < 0 || ahead > AIR_STORE - 1) {
+                return "ahead is 0 to 143 records";
+            }
             if (serial[0] && !air_valid_serial(serial)) {
                 return "a serial is 10 to 12 capital letters and digits (blank: a made-up ZZSIM one)";
             }
@@ -440,6 +464,14 @@ const char *cgm_app_command(const char *body)
             air_new_sensor(&air, serial[0] ? serial : NULL, (uint32_t)pin);
             size_t sn = strlen(air.st.serial);
             cgm_new_sensor(&cgm, CGM_AIR, air.st.serial + sn - 4); /* the readings; hangs up a Dexcom link */
+            if (want_replay && air_start_replay(&air, (uint16_t)ahead)) {
+                /* One clock for both: the glucose model's readings say when
+                 * each recorded record is due. */
+                cgm.st.activated = cgm.st.session_start = cgm.st.warmup_done = air.st.activated;
+                cgm.st.next_n = 0;
+                cgm.st.n_hist = 0;
+                store_save_cgm(NULL, &cgm.st);
+            }
             air_set_on(&air, true);
             xSemaphoreGive(mu);
             ble_forget_half(true, old_name); /* a new sensor: the CGM's bonds go, the pump's stay */

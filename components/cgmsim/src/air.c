@@ -173,6 +173,16 @@ bool air_auth_frame(const uint8_t key[AIR_KEY_LEN], const char *serial, uint8_t 
     return rc == 0;
 }
 
+static void info_crc(uint8_t out[AIR_INFO_LEN], bool corrupt)
+{
+    uint16_t crc = air_crc16(out, AIR_INFO_LEN - 2);
+    if (corrupt) {
+        crc ^= 0x5a5a;
+    }
+    out[AIR_INFO_LEN - 2] = (uint8_t)(crc >> 8); /* big-endian, as Juggluco reads it */
+    out[AIR_INFO_LEN - 1] = (uint8_t)crc;
+}
+
 void air_info_blob(const air_state_t *st, bool corrupt, uint8_t out[AIR_INFO_LEN])
 {
     /* Juggluco's SensorInfo layout (java.cpp) for the first 72 bytes; made-up
@@ -200,13 +210,19 @@ void air_info_blob(const air_state_t *st, bool corrupt, uint8_t out[AIR_INFO_LEN
     for (int i = 72; i < AIR_INFO_LEN - 2; i++) {
         out[i] = (uint8_t)(i * 7);
     }
-    uint16_t crc = air_crc16(out, AIR_INFO_LEN - 2);
-    if (corrupt) {
-        crc ^= 0x5a5a;
-    }
-    out[AIR_INFO_LEN - 2] = (uint8_t)(crc >> 8); /* big-endian, as Juggluco reads it */
-    out[AIR_INFO_LEN - 1] = (uint8_t)crc;
+    info_crc(out, corrupt);
 }
+
+void air_replay_info_blob(const air_replay_t *rp, bool corrupt, uint8_t out[AIR_INFO_LEN])
+{
+    for (int i = 0; i < AIR_INFO_LEN - 2; i++) {
+        out[i] = (uint8_t)(i * 7);
+    }
+    memcpy(out, rp->info, rp->info_len);
+    info_crc(out, corrupt);
+}
+
+const uint16_t air_info_chunks[5] = {72, 157, 205, 205, 87};
 
 uint16_t air_adc(const air_rec_t *r, int i)
 {
@@ -243,7 +259,26 @@ size_t air_record_frame(const air_state_t *st, const air_rec_t *r, uint8_t out[A
     return AIR_RECORD_LEN;
 }
 
+size_t air_replay_frame(const air_state_t *st, const air_replay_t *rp, const air_rec_t *r,
+                        uint8_t out[AIR_RECORD_LEN])
+{
+    air_record_frame(st, r, out);
+    air_replay_rec_t rr;
+    if (air_replay_record(rp, r->seq, &rr)) {
+        put16(out + 22, rr.temp_c100);
+        for (int i = 0; i < AIR_SAMPLES; i++) {
+            put16(out + 24 + 2 * i, rr.adc[i]);
+        }
+    }
+    return AIR_RECORD_LEN;
+}
+
 /* ---- the session ------------------------------------------------------------------ */
+
+bool air_replaying(const air_t *a)
+{
+    return a->st.replay && a->replay_data;
+}
 
 static void save(air_t *a)
 {
@@ -349,7 +384,11 @@ void air_tick(air_t *a)
 static void push_record(air_t *a, int c, const air_rec_t *r)
 {
     uint8_t f[AIR_RECORD_LEN];
-    air_record_frame(&a->st, r, f);
+    if (air_replaying(a)) {
+        air_replay_frame(&a->st, a->replay_data, r, f);
+    } else {
+        air_record_frame(&a->st, r, f);
+    }
     send(a, c, AIR_CHR_RECORDS, f, sizeof f);
 }
 
@@ -361,10 +400,29 @@ void air_service(air_t *a)
         /* The sensor info: C2 01 then C2 02 chunks, then C2 03. */
         while (k->used && k->info_pos >= 0 && budget > 0) {
             uint8_t blob[AIR_INFO_LEN], f[2 + 242];
-            air_info_blob(&a->st, a->st.crc_error, blob);
+            if (air_replaying(a)) {
+                air_replay_info_blob(a->replay_data, a->st.crc_error, blob);
+            } else {
+                air_info_blob(&a->st, a->st.crc_error, blob);
+            }
+            /* The chunk this byte falls in (72, 157, 205, 205, 87), cut
+             * shorter only if the MTU is too small for it. */
             size_t room = k->mtu > 8 ? (size_t)k->mtu - 3 - 2 : 20;
             if (room > 242) {
                 room = 242;
+            }
+            size_t chunk_end = 0;
+            for (int i = 0; i < 5; i++) {
+                chunk_end += air_info_chunks[i];
+                if ((size_t)k->info_pos < chunk_end) {
+                    break;
+                }
+            }
+            if (k->info_pos < AIR_INFO_LEN && chunk_end - (size_t)k->info_pos < room) {
+                room = chunk_end - (size_t)k->info_pos;
+            } else if (k->info_pos < AIR_INFO_LEN && chunk_end - (size_t)k->info_pos > room) {
+                logf_(a, "link %d: MTU %u splits a sensor-info chunk: an app copying 72/157/205 will not rebuild it",
+                      c, k->mtu);
             }
             if (k->info_pos >= AIR_INFO_LEN) {
                 f[0] = 0xc2;
@@ -416,6 +474,12 @@ static void store(air_t *a, uint32_t seq, uint16_t glucose, uint16_t g0)
     air_state_t *st = &a->st;
     int64_t made = st->activated + (int64_t)(seq - 1) * AIR_INTERVAL; /* as the glucose model's reading */
     air_rec_t r = {.seq = seq, .t = air_sensor_time(st, made), .glucose = glucose, .g0 = g0};
+    air_replay_rec_t rr;
+    if (air_replaying(a) && air_replay_record(a->replay_data, seq, &rr)) {
+        /* The recording's time, moved to this sensor's start. */
+        r.t = (uint32_t)(st->activated + ((int64_t)rr.t - (int64_t)a->replay_data->start));
+        r.glucose = r.g0 = 0;
+    }
     if (st->n_rec == AIR_STORE) {
         memmove(st->rec, st->rec + 1, sizeof st->rec[0] * (AIR_STORE - 1));
         st->n_rec--;
@@ -426,6 +490,21 @@ static void store(air_t *a, uint32_t seq, uint16_t glucose, uint16_t g0)
 void air_add_reading(air_t *a, uint32_t seq, uint16_t glucose)
 {
     air_state_t *st = &a->st;
+    if (air_replaying(a)) {
+        /* The glucose model's reading s is due at the start + 300 (s - 1);
+         * the recording's record k is stamped start + 300 k: so k = s - 1. */
+        if (seq <= 1) {
+            return;
+        }
+        seq--;
+        if (seq > a->replay_data->count) {
+            if (st->last_seq < a->replay_data->count + 1) {
+                logf_(a, "the recording has no more records (%u)", (unsigned)a->replay_data->count);
+                st->last_seq = a->replay_data->count + 1;
+            }
+            return;
+        }
+    }
     if (!a->on || seq <= st->last_seq) {
         return;
     }
@@ -703,7 +782,11 @@ static void start_info(air_t *a, int c, const uint8_t *p, size_t n, int64_t now)
         guard(a, "C0 02 (set app info / start, user id %u) not accepted: not applied", (unsigned)user);
     }
     uint8_t f[14] = {0xc0, 0x02};
-    const float eapp = 0.30f, vref = 1.20f; /* made up */
+    float eapp = 0.30f, vref = 1.20f; /* made up */
+    if (air_replaying(a)) {
+        eapp = a->replay_data->eapp;
+        vref = a->replay_data->vref;
+    }
     if (st->sw >= 13) {
         putf(f + 2, eapp);
         putf(f + 6, vref);
@@ -965,6 +1048,35 @@ void air_forget_bond(air_t *a, bool reset_changes)
     logf_(a, "bond slot emptied%s", reset_changes ? ", device-change counter reset" : "");
 }
 
+void air_set_replay_data(air_t *a, const air_replay_t *r)
+{
+    a->replay_data = r;
+    if (a->st.replay && !r) {
+        logf_(a, "this Air was replaying a recording, and this firmware has none: synthetic values instead");
+    }
+}
+
+bool air_start_replay(air_t *a, uint16_t ahead)
+{
+    if (!a->replay_data) {
+        return false;
+    }
+    air_state_t *st = &a->st;
+    if (ahead > AIR_STORE - 1) {
+        ahead = AIR_STORE - 1;
+    }
+    st->replay = true;
+    st->activated = a->io->now(a->io->ctx) - (int64_t)ahead * AIR_INTERVAL;
+    st->clock_synced = true; /* the recording's times are Unix times */
+    st->clock_offset = 0;
+    st->n_rec = 0;
+    st->last_seq = 0;
+    save(a);
+    logf_(a, "replaying the built-in recording (%u records), started %u records ago",
+          (unsigned)a->replay_data->count, ahead);
+    return true;
+}
+
 void air_reset(air_t *a)
 {
     static const uint8_t reset[2] = {0xcd, 0x02};
@@ -1006,7 +1118,8 @@ size_t air_status_json(const air_t *a, char *out, size_t cap)
                      "\"keySet\":%s,\"keyCheck\":\"%s\",\"lastBond\":\"%s\",\"lastBondT\":%lld,"
                      "\"stored\":%u,\"firstSeq\":%u,\"lastSeq\":%u,\"clockSynced\":%s,\"started\":%s,"
                      "\"acceptStart\":%s,\"acceptTime\":%s,\"pushHeld\":%s,\"handshakeResult\":%u,"
-                     "\"gap\":%s,\"crcError\":%s,\"ended\":%s,\"guardCount\":%u,\"guardLast\":\"%s\"}",
+                     "\"gap\":%s,\"crcError\":%s,\"ended\":%s,\"guardCount\":%u,\"guardLast\":\"%s\","
+                     "\"replay\":%s,\"replayAvailable\":%s,\"replayRecords\":%u}",
                      st->serial, name, (unsigned)st->pin, st->sw / 10, st->sw % 10, st->bonded ? "true" : "false",
                      peer, st->changes_used, st->device_changes, st->n_prev, st->refuse_previous ? "true" : "false",
                      st->same_repair_counts ? "true" : "false", st->max_conns ? st->max_conns : 1, n_used(a),
@@ -1016,6 +1129,7 @@ size_t air_status_json(const air_t *a, char *out, size_t cap)
                      st->started ? "true" : "false", (st->accept & AIR_ACCEPT_START) ? "true" : "false",
                      (st->accept & AIR_ACCEPT_TIME) ? "true" : "false", st->push_held ? "true" : "false",
                      st->handshake_result, st->gap ? "true" : "false", st->crc_error ? "true" : "false",
-                     session_over(a) ? "true" : "false", a->guard_count, guard_esc);
+                     session_over(a) ? "true" : "false", a->guard_count, guard_esc, air_replaying(a) ? "true" : "false",
+                     a->replay_data ? "true" : "false", a->replay_data ? (unsigned)a->replay_data->count : 0u);
     return n < 0 || (size_t)n >= cap ? 0 : (size_t)n;
 }

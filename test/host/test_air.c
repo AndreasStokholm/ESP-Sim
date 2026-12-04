@@ -483,8 +483,11 @@ static void test_sensor_info(void)
     for (int i = 0; i < 10; i++) {
         air_service(&A);
     }
-    /* MTU 247: 242-byte chunks, C2 01 then C2 02s, then C2 03. */
-    CHECK(af.n_sent == 4);
+    /* MTU 247: chunks of 72, 157, 205, 205, 87 (C2 01 then C2 02s), then C2 03. */
+    CHECK(af.n_sent == 6);
+    for (int i = 0; i < 5 && i < af.n_sent; i++) {
+        CHECK(af.sent[i].n == 2u + air_info_chunks[i]);
+    }
     uint8_t got[AIR_INFO_LEN], want[AIR_INFO_LEN];
     size_t pos = 0;
     for (int i = 0; i < af.n_sent - 1; i++) {
@@ -510,7 +513,7 @@ static void test_sensor_info(void)
         memcpy(got + pos, af.sent[i].p + 2, af.sent[i].n - 2);
         pos += af.sent[i].n - 2;
     }
-    CHECK(pos == AIR_INFO_LEN && af.n_sent == 9);
+    CHECK(pos == AIR_INFO_LEN && af.n_sent == 11); /* each chunk split at 95 */
     CHECK(air_crc16(got, AIR_INFO_LEN - 2) != (uint16_t)(got[724] << 8 | got[725]));
 }
 
@@ -665,6 +668,130 @@ static void test_push_held(void)
     CHECK(records_sent(seqs, 4) == 1 && seqs[0] == 4);
 }
 
+/* ---- replaying a recorded session (a made-up one) ----------------------------------------- */
+
+#define RP_COUNT 200
+#define RP_START 1700000000u
+static uint8_t rp_file[AIR_REPLAY_HEADER + 434 + RP_COUNT * AIR_REPLAY_RECORD];
+
+static void put_le(uint8_t *p, uint32_t v, int n)
+{
+    for (int i = 0; i < n; i++) {
+        p[i] = (uint8_t)(v >> (8 * i));
+    }
+}
+
+/* A made-up recording: info bytes i*3, vref 1.5, eapp 0.1, records 300 s
+ * apart from the start + 300, temperature 27.00 + k/100, raw values k*10 + i. */
+static size_t make_recording(void)
+{
+    memset(rp_file, 0, sizeof rp_file);
+    memcpy(rp_file, AIR_REPLAY_MAGIC, 8);
+    put_le(rp_file + 8, RP_COUNT, 4);
+    put_le(rp_file + 12, RP_START, 4);
+    float vref = 1.5f, eapp = 0.1f;
+    uint32_t v;
+    memcpy(&v, &vref, 4);
+    put_le(rp_file + 16, v, 4);
+    memcpy(&v, &eapp, 4);
+    put_le(rp_file + 20, v, 4);
+    put_le(rp_file + 24, 434, 2);
+    for (int i = 0; i < 434; i++) {
+        rp_file[AIR_REPLAY_HEADER + i] = (uint8_t)(i * 3);
+    }
+    for (uint32_t k = 1; k <= RP_COUNT; k++) {
+        uint8_t *r = rp_file + AIR_REPLAY_HEADER + 434 + (k - 1) * AIR_REPLAY_RECORD;
+        put_le(r, k, 4);
+        put_le(r + 4, RP_START + 300 * k, 4);
+        put_le(r + 8, 2700 + k, 2);
+        for (int i = 0; i < 30; i++) {
+            put_le(r + 10 + 2 * i, k * 10 + (uint32_t)i, 2);
+        }
+    }
+    return sizeof rp_file;
+}
+
+static void test_replay_loader(void)
+{
+    air_replay_t r;
+    size_t n = make_recording();
+    CHECK(air_replay_open(&r, rp_file, n));
+    CHECK(r.count == RP_COUNT && r.start == RP_START && r.info_len == 434);
+    CHECK(r.vref == 1.5f && r.eapp == 0.1f && r.info[1] == 3);
+    air_replay_rec_t rec;
+    CHECK(air_replay_record(&r, 1, &rec) && rec.seq == 1 && rec.t == RP_START + 300 && rec.temp_c100 == 2701);
+    CHECK(air_replay_record(&r, RP_COUNT, &rec) && rec.adc[29] == RP_COUNT * 10 + 29);
+    CHECK(!air_replay_record(&r, 0, &rec) && !air_replay_record(&r, RP_COUNT + 1, &rec));
+    /* Not a recording, or sizes that do not add up. */
+    CHECK(!air_replay_open(&r, rp_file, n - 1));
+    CHECK(!air_replay_open(&r, rp_file, 10));
+    CHECK(!air_replay_open(&r, NULL, 0));
+    rp_file[0] = 'X';
+    CHECK(!air_replay_open(&r, rp_file, n));
+    rp_file[0] = 'A';
+    put_le(rp_file + 24, 800, 2); /* more info than the C2 body holds */
+    CHECK(!air_replay_open(&r, rp_file, n));
+}
+
+static void test_replay(void)
+{
+    static air_replay_t r;
+    CHECK(air_replay_open(&r, rp_file, make_recording()));
+    bonded();
+    CHECK(!air_start_replay(&A, 10)); /* no recording in this firmware */
+    air_set_replay_data(&A, &r);
+    int64_t now = af.now;
+    CHECK(air_start_replay(&A, 10));
+    CHECK(air_replaying(&A) && A.st.activated == now - 10 * AIR_INTERVAL && A.st.clock_synced);
+    /* The glucose model's reading 11 is due now: records 1-10 are there. */
+    air_add_reading(&A, 1, 120); /* reading 1: no record yet */
+    CHECK(A.st.n_rec == 0);
+    air_add_reading(&A, 11, 120);
+    CHECK(A.st.n_rec == 10 && A.st.rec[0].seq == 1 && A.st.rec[9].seq == 10);
+    CHECK(A.st.rec[0].t == (uint32_t)(A.st.activated + 300) && A.st.rec[9].t == (uint32_t)(A.st.activated + 3000));
+    /* The sensor info: the recording's 434 bytes first, so the 72/157/205
+     * copy rebuilds them; then a good CRC. */
+    clear();
+    write(0, AIR_CHR_CONTROL, "c201");
+    drain();
+    uint8_t core[434];
+    size_t at = 0;
+    for (int i = 0; i < 3; i++) {
+        memcpy(core + at, af.sent[i].p + 2, air_info_chunks[i]);
+        at += air_info_chunks[i];
+    }
+    CHECK(memcmp(core, r.info, 434) == 0);
+    uint8_t blob[AIR_INFO_LEN];
+    air_replay_info_blob(&r, false, blob);
+    CHECK(air_crc16(blob, AIR_INFO_LEN - 2) == (uint16_t)(blob[724] << 8 | blob[725]));
+    /* C0 02: the recording's eapp and vref, and the age since the start. */
+    clear();
+    write(0, AIR_CHR_CONTROL, "c00200000000");
+    float eapp, vref;
+    uint32_t v = le32(af.sent[0].p + 2);
+    memcpy(&eapp, &v, 4);
+    v = le32(af.sent[0].p + 6);
+    memcpy(&vref, &v, 4);
+    CHECK(eapp == 0.1f && vref == 1.5f && le32(af.sent[0].p + 10) == 10 * AIR_INTERVAL);
+    /* The records: the recording's raw values and temperature. */
+    clear();
+    write(0, AIR_CHR_RECORDS, "c40100000000");
+    CHECK(le16(af.sent[0].p + 2) == 10);
+    write(0, AIR_CHR_RECORDS, "c501");
+    drain();
+    uint32_t seqs[16];
+    CHECK(records_sent(seqs, 16) == 10 && seqs[0] == 1);
+    const uint8_t *f = af.sent[1].p;
+    CHECK(le32(f + 12) == 1 && le32(f + 16) == (uint32_t)(A.st.activated + 300));
+    CHECK(le16(f + 22) == 2701 && le16(f + 24) == 10 && le16(f + 24 + 58) == 39);
+    /* Past the recording's end: nothing more. */
+    add_readings(12, RP_COUNT + 5, 120);
+    CHECK(A.st.rec[A.st.n_rec - 1].seq == RP_COUNT);
+    /* A new sensor is synthetic again until replay is asked for. */
+    air_new_sensor(&A, NULL, 0);
+    CHECK(!air_replaying(&A));
+}
+
 /* ---- with the glucose model ----------------------------------------------------------- */
 
 static air_t *glue_air;
@@ -717,6 +844,8 @@ void test_air_all(void)
     test_store_and_gaps();
     test_ended_and_reset();
     test_push_held();
+    test_replay_loader();
+    test_replay();
     test_with_cgm();
     printf("  CareSens Air: %d checks\n", checks - before);
 }

@@ -415,8 +415,26 @@ and its code; each is a panel setting so a test can try either way):
    pairing rather than Secure Connections; the sensor info's chunking (here
    up to 242 bytes, as the MTU allows); the clock before a time sync.
 
+**Replaying a recorded session.** To check an app's own calculation against
+known results, the Air can send a recorded session instead of its synthetic
+values: the recording's sensor info (first in the `C2` info, laid out so that
+the 72-, 157- and 205-byte copies rebuild it), its `C0 02` eapp and vref, and
+each record's raw values and temperature, at the recording's times moved to
+the sensor's start. No recording is kept in this repository. The firmware
+carries one only when it is built with `AIR_REPLAY_DIR` naming a folder that
+holds `air-replay.bin` (format in `components/cgmsim/include/air_replay.h`):
+
+```bash
+AIR_REPLAY_DIR=/path/to/folder idf.py reconfigure build
+```
+
+Then the panel offers *Replay the built-in recording* when starting a new Air,
+optionally started up to 143 records (12 hours) ago, so that the first records
+are there at once. Without `AIR_REPLAY_DIR` the build and the Air are as above.
+
 Its JSON API is the CGM's (`GET /cgm/status`, `POST /cgm/command`):
-`{"command": "cgmNew", "kind": 10, "serial": "", "pin": 123456}`,
+`{"command": "cgmNew", "kind": 10, "serial": "", "pin": 123456}` (add `"replay": true, "ahead": 0`
+to replay the built-in recording),
 `{"command": "airPin", "pin": 123456}`,
 `{"command": "airRules", "deviceChanges": 1, "maxConns": 1, "refusePrevious": true, "sameRepairCounts": false}`,
 `{"command": "airBehaviour", "sw": 15, "handshakeResult": 0, "acceptStart": true, "acceptTime": true, "pushHeld": false}`,
