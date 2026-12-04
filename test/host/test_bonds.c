@@ -44,6 +44,21 @@ int main(void)
     CHECK(bond_half_pick(store, 0, true, out, 8) == 0);
     CHECK(bond_half_pick(store, n, true, out, 1) == 1 && out[0].val[0] == 0x11);
 
+    /* After a restart: the CGM half's IRKs the host could not restore. */
+    bond_irk_t keys[4] = {
+        {A(0, 0x11), true, {1}},                 /* a pump peer: the host restored it */
+        {A(BOND_CGM_NS | 1, 0x22), true, {2}},   /* the Air's phone, random identity */
+        {A(BOND_CGM_NS | 0, 0x33), false, {0}},  /* a CGM peer with no IRK: nothing to restore */
+        {A(BOND_CGM_NS | 0, 0x44), true, {4}},
+    };
+    bond_irk_t got[4];
+    size_t k = bond_cgm_irks(keys, 4, got, 4);
+    CHECK(k == 2);
+    CHECK(got[0].addr.type == 1 && got[0].addr.val[0] == 0x22 && got[0].irk[0] == 2);
+    CHECK(got[1].addr.type == 0 && got[1].addr.val[0] == 0x44 && got[1].irk[0] == 4);
+    CHECK(bond_cgm_irks(keys, 4, got, 1) == 1);
+    CHECK(bond_cgm_irks(keys, 0, got, 4) == 0);
+
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

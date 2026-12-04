@@ -21,3 +21,15 @@ typedef struct {
  * ones of the CGM's half (cgm) or the pump's, with the mark taken off.
  * Writes at most cap to out; returns how many. */
 size_t bond_half_pick(const bond_addr_t *in, size_t n, bool cgm, bond_addr_t *out, size_t cap);
+
+/* A stored peer key, as far as its IRK goes. */
+typedef struct {
+    bond_addr_t addr; /* as stored: marked for the CGM's */
+    bool irk_present;
+    uint8_t irk[16];
+} bond_irk_t;
+
+/* The CGM half's peers that gave an IRK, unmarked: the ones the host's own
+ * restore at startup cannot give the controller (it rejects the marked
+ * type: "failed to configure restored IRK"). Returns how many went to out. */
+size_t bond_cgm_irks(const bond_irk_t *in, size_t n, bond_irk_t *out, size_t cap);

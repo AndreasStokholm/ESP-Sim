@@ -37,6 +37,8 @@ void ble_store_config_init(void);
 int ble_store_config_read(int obj_type, const union ble_store_key *key, union ble_store_value *val);
 int ble_store_config_write(int obj_type, const union ble_store_value *val);
 int ble_store_config_delete(int obj_type, const union ble_store_key *key);
+/* NimBLE's (ble_hs_pvcy_priv.h): a peer's IRK into the controller's resolving list. */
+int ble_hs_pvcy_add_entry(const uint8_t *addr, uint8_t addrtype, const uint8_t *irk);
 
 static const char *TAG = "ble";
 
@@ -1175,6 +1177,42 @@ static int medtrum_gap_event(struct ble_gap_event *event, void *arg)
     return 0;
 }
 
+/* The host gives the controller every bonded peer's IRK as it starts, so
+ * that it can resolve their private addresses. It reads the plain store, in
+ * which the CGM's peers carry the CGM mark in their address type, and the
+ * controller refuses those ("failed to configure restored IRK"). Without
+ * them, a phone bonded to the CGM is not recognised after a restart and must
+ * pair again: for a CareSens Air, a device change. So restore them here,
+ * unmarked. */
+static void restore_cgm_irks(void)
+{
+    static bond_irk_t all[MYNEWT_VAL(BLE_STORE_MAX_BONDS)], pick[MYNEWT_VAL(BLE_STORE_MAX_BONDS)];
+    size_t n = 0;
+    for (int idx = 0; n < sizeof all / sizeof all[0]; idx++) {
+        union ble_store_key k = {0};
+        k.sec.peer_addr = *BLE_ADDR_ANY;
+        k.sec.idx = idx;
+        union ble_store_value v;
+        if (ble_store_config_read(BLE_STORE_OBJ_TYPE_PEER_SEC, &k, &v) != 0) {
+            break;
+        }
+        all[n].addr.type = v.sec.peer_addr.type;
+        memcpy(all[n].addr.val, v.sec.peer_addr.val, 6);
+        all[n].irk_present = v.sec.irk_present;
+        memcpy(all[n].irk, v.sec.irk, 16);
+        n++;
+    }
+    size_t m = bond_cgm_irks(all, n, pick, sizeof pick / sizeof pick[0]);
+    int ok = 0;
+    for (size_t i = 0; i < m; i++) {
+        ok += ble_hs_pvcy_add_entry(pick[i].addr.val, pick[i].addr.type, pick[i].irk) == 0;
+    }
+    if (m) {
+        ESP_LOGI(TAG, "CGM bonds: %d of %u IRKs restored to the controller (the host's own restore skips them)", ok,
+                 (unsigned)m);
+    }
+}
+
 static void on_sync(void)
 {
     /* The bond store split (split_read). Here, not at init: the host's
@@ -1183,6 +1221,7 @@ static void on_sync(void)
     ble_hs_cfg.store_read_cb = split_read;
     ble_hs_cfg.store_write_cb = split_write;
     ble_hs_cfg.store_delete_cb = split_delete;
+    restore_cgm_irks();
     ble_hs_util_ensure_addr(0);
     ble_hs_id_infer_auto(0, &own_addr_type);
     uint8_t addr[6] = {0};
