@@ -17,8 +17,9 @@ This is a C port of the Go DASH simulator
 protocol — pairing, EAP-AKA sessions, encrypted pod commands — and serves the
 same control panel, from a board that needs no Pi, no Linux and no Go.
 
-It can also be an Omnipod 5 pod, and at the same time a Dexcom G6 or G7:
-see [Omnipod 5](#omnipod-5) and [Dexcom G6 and G7](#dexcom-g6-and-g7) below.
+It can also be an Omnipod 5 pod, and at the same time a Dexcom G6 or G7, or a
+CareSens Air: see [Omnipod 5](#omnipod-5), [Dexcom G6 and G7](#dexcom-g6-and-g7)
+and [CareSens Air](#caresens-air) below.
 
 ## Hardware
 
@@ -180,7 +181,7 @@ is kept byte for byte: see the tests.
 
 | Path | What |
 |---|---|
-| `components/cgmsim/` | The simulated Dexcom G6 transmitter and G7 sensor, and the virtual person (`person.c`), as portable C |
+| `components/cgmsim/` | The simulated Dexcom G6 transmitter and G7 sensor, the simulated CareSens Air (`air.c`), and the virtual person (`person.c`), as portable C |
 | `components/ypsosim/` | The simulated YpsoPump, as portable C |
 | `components/portalsim/` | The captive-portal request decision, as portable C |
 | `components/dashpod/` | The pod, as portable C: crypto (AES-CCM, CMAC, X25519, Milenage; AES, SHA-256 and P-256 from mbedTLS), messages, link layer, pairing (DASH and Omnipod 5), EAP-AKA, commands, responses, state machine |
@@ -211,7 +212,7 @@ so they build with plain `cc`.
 
 | Lane | Command | Covers |
 |---|---|---|
-| Core, CGM, YpsoPump (default) | `make -C test/host` | The pod core and the CGM/YpsoPump state machines |
+| Core, CGM, YpsoPump (default) | `make -C test/host` | The pod core, the CGM (G6, G7, CareSens Air) and YpsoPump state machines |
 | Medtrum | `make -C test/host medtrum` | The Medtrum patch, delivery draw and serial helpers |
 | Captive portal | `make -C test/host portal` | The portal decision matrix: Apple/Android/Windows probes, `/fwlink`, root and cookie, `/setup`, methods, NULL inputs |
 | DNS | `make -C test/host dns` | The DNS answer builder: compression pointer, trailing dot, non-A, truncated query, echoed id |
@@ -325,6 +326,109 @@ The host tests check its messages against the byte vectors in CGMBLEKit's and
 G7SensorKit's own tests, and run whole sessions (G7; G6 watched and G6 logged
 in) against a simulated phone.
 
+## CareSens Air
+
+> **Use a test phone or watch.** The Air's readings are made up from the
+> panel's glucose. A phone or watch whose app reads them and also controls a
+> real pump or pod would dose real insulin from them. Test equipment only; not
+> medical advice.
+
+"CareSens Air" is a trademark of i-SENS, Inc. This simulator is an
+independent tool, not made, checked or endorsed by i-SENS. It exists to test
+a CareSens Air *driver* (rockit's) over a real radio, including a watch's PIN
+pairing, without spending a real sensor: a real Air allows only one device
+change.
+
+In the *CGM* card, choose **CareSens Air**. The board advertises the Air's
+scan service (`c4de9a20-5a9d-11e9-8647-d663bd873d93`) and the name `CSAir`
+plus the serial's last 4 characters, from a random address of its own. The
+serial is made up (`ZZSIM` and 7 digits unless you type one) and is not a real
+sensor's; the 6-digit PIN is random unless you set it. The panel shows both.
+
+The protocol follows [Juggluco](https://github.com/j-kaltes/Juggluco)'s open
+code (GPL-3.0-or-later: `AirGattCallback.java` and `air/{air.hpp,java.cpp}`),
+which is the app side; the simulator is its mirror. Nothing here was compared
+with a real sensor.
+
+- **GATT:** three services (`7bda`, `9a20`, `9dc2`) and Juggluco's ten
+  characteristics: seven strings (serial, software revision "1.5" and so on),
+  the record stream `9b74`, the control point `9ee4` and the handshake point
+  `c61c`. The record stream and the control point need an encrypted link
+  with a PIN-authenticated key; the strings and the handshake do not.
+- **Bond:** LE passkey entry with the panel's PIN (the board injects it as a
+  fixed passkey). Just Works is refused.
+- **One bond slot:** a new pairing replaces the old bond and uses one device
+  change (default 1, set in the panel). Past the limit, a pairing is refused
+  ("Device Change limit exceeded"). An earlier bond holder cannot come back.
+  A central with keys from another sensor is refused and its keys dropped.
+- **One connection at a time** (or two, a panel setting).
+- **Frames:** `C0 03` handshake (software 1.5); `C0 01` app info, with the
+  key-check flag for 1.5 and the AES-CBC auth check from 1.4; `C0 02` start
+  info; `C2 01/02/03` sensor info, 726 bytes in chunks that fit the MTU,
+  closed by a big-endian CRC-16/CCITT (init `0xFFFF`); `C3 02` time sync;
+  `C4 01` record count after a sequence number, then `C5 01` records; `CC 02`
+  sensor ended; `CD 02` transmitter reset.
+- **Records:** one every 5 minutes, each 30 raw ADC values (10 s apart), the
+  sequence number, the sensor's clock, a made-up battery and temperature. The
+  last 12 hours (144 records) are kept and served from any sequence number.
+  If the board was off, the gap is filled at the current value, as a sensor
+  keeps recording. Until a `C3 02` the sensor's clock counts seconds from its
+  start.
+- **Synthetic raw values.** ADC = 1000 + 20 × mg/dL, on a line from the
+  last record's glucose to this one's, with ±4 of noise. **This is not the
+  vendor's mapping**, and the sensor info's factory values are made up too:
+  an app running the real algorithm will not show the panel's glucose. The
+  simulator tests the transport (pairing, frames, backfill), not glucose.
+- **The vendor app key** for the `C0 01` check is never in this repository.
+  Enter it in the panel (32 characters, or 64 hex digits); it is kept in the
+  board's NVS on its own and never shown. With no key the check is skipped,
+  the sensor answers "passed", and the panel says "skipped". A failed check
+  answers 0 and that link gets no records. The host tests use a made-up key.
+- **Panel switches:** a gap (records not stored, their numbers skipped), a
+  CRC error in the sensor info, sensor ended (`C0 01` is answered with
+  `CC 02`; also after 15 days), a transmitter reset (`CD 02`, the bond
+  forgotten), the `C0 03` answer (device match, app ID or reconnect failed),
+  the software revision (1.3, 1.4, 1.5), signal loss, and emptying the bond
+  slot (with or without resetting the counter).
+- **Read-only guard:** whether the sim accepts `C0 02` (start) and `C3 02`
+  (time sync) is a panel setting. One it was set not to accept is answered
+  but not applied; it, and any `C6`, `CC`, `CD` or unknown command from the
+  central, is logged ("READ-ONLY GUARD") and counted on the panel.
+
+**UNVERIFIED behaviours** (inferred from the CE manual, Juggluco's sensor page
+and its code; each is a panel setting so a test can try either way):
+
+1. The sensor keeps one bond, and a new pairing replaces it.
+2. A counter allows one device change (`device_changes`, default 1), then
+   refuses; the counter is in the sensor, not the vendor account.
+3. Switching back to an earlier central fails, even with changes left.
+4. The bond holder pairing again (it lost its keys) does not use a change
+   (setting: "uses a change").
+5. One central at a time (setting: two).
+6. A transmitter reset forgets the bond but not the counter.
+7. Records are only sent when asked (`C4 01`, `C5 01`), not pushed on a held
+   link (setting: push).
+8. `C0 03`'s answer echoes the app ID; the key check fails into "no records".
+9. The service each characteristic sits in; the advertisement's layout (the
+   scan service in the advertisement, the name in the scan response); legacy
+   pairing rather than Secure Connections; the sensor info's chunking (here
+   up to 242 bytes, as the MTU allows); the clock before a time sync.
+
+Its JSON API is the CGM's (`GET /cgm/status`, `POST /cgm/command`):
+`{"command": "cgmNew", "kind": 10, "serial": "", "pin": 123456}`,
+`{"command": "airPin", "pin": 123456}`,
+`{"command": "airRules", "deviceChanges": 1, "maxConns": 1, "refusePrevious": true, "sameRepairCounts": false}`,
+`{"command": "airBehaviour", "sw": 15, "handshakeResult": 0, "acceptStart": true, "acceptTime": true, "pushHeld": false}`,
+`{"command": "airSwitches", "gap": false, "crcError": false, "ended": false}`,
+`{"command": "airKey", "key": "…"}` (blank clears), `{"command": "airForgetBond", "resetChanges": false}`
+and `{"command": "airReset"}`. The status carries an `air` object (never the key).
+
+The host tests (`test/host/test_air.c`) check the CRC against its check value
+and Juggluco's own form, the auth frame against an `openssl` vector with a
+made-up key, the frames' layouts, the sensor info's chunking and CRC, the
+12-hour store and backfill, gaps, the bond-slot and device-change rules, one
+connection at a time, the guard, and the Air fed by the glucose model.
+
 ## YpsoPump
 
 In the control panel's *Pump* card, choose *YpsoPump* and a firmware version;
@@ -387,4 +491,6 @@ against rockit itself.
 
 ## License
 
-GPL-3.0-or-later, as the code it was ported from.
+GPL-3.0-or-later, as the code it was ported from. The CareSens Air's protocol
+is ported from Juggluco (Copyright (C) 2021 Jaap Korthals Altes,
+GPL-3.0-or-later); its vendor app key is not.

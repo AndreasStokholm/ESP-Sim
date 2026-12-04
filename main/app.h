@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #pragma once
 
+#include "air.h"
 #include "cgm.h"
 #include "dash.h"
 #include "medtrum.h"
@@ -29,6 +30,11 @@ bool ble_connected(void);
 void ble_cgm_send(void *ctx, cgm_chr_t chr, const uint8_t *p, size_t n);
 void ble_cgm_disconnect(void *ctx);
 void ble_cgm_advertise(void *ctx, bool on, const char *name, const uint8_t addr[6]);
+/* The air_io_t radio half: the CareSens Air on the CGM's advertising set, links in slots 0-1. */
+void ble_air_send(void *ctx, int slot, air_chr_t chr, const uint8_t *p, size_t n);
+void ble_air_disconnect(void *ctx, int slot);
+void ble_air_advertise(void *ctx, bool on, const char *name, const uint8_t addr[6]);
+void ble_air_forget(void *ctx, const air_peer_t *peer);
 
 /* ble.c: the Medtrum patch's radio half, the medtrum_io_t side. */
 bool ble_medtrum_next_event(void *ctx, medtrum_ev_t *ev, uint32_t timeout_ms);
@@ -47,6 +53,16 @@ void cgm_app_on_write(cgm_chr_t chr, const uint8_t *p, size_t n);
 size_t cgm_app_on_read(cgm_chr_t chr, uint8_t *out, size_t cap);
 size_t cgm_app_status_json(char *out, size_t cap);
 const char *cgm_app_command(const char *body); /* NULL, or what was wrong */
+/* cgm_app.c: the simulated CareSens Air, when it is the board's CGM. */
+bool cgm_app_is_air(void);
+bool air_app_on_connect(int slot, const air_peer_t *peer);
+void air_app_on_disconnect(int slot);
+void air_app_on_mtu(int slot, uint16_t mtu);
+void air_app_on_subscribe(int slot, air_chr_t chr, bool on);
+bool air_app_may_pair(int slot, uint32_t *pin);
+void air_app_on_encrypted(int slot, const air_peer_t *id, bool authenticated);
+int air_app_on_write(int slot, air_chr_t chr, const uint8_t *p, size_t n);
+size_t air_app_on_read(int slot, air_chr_t chr, uint8_t *out, size_t cap);
 
 /* main.c: the pod's state, read-only (the CGM's virtual person reads its deliveries). */
 const dash_state_t *pod_state(void);
@@ -105,6 +121,11 @@ void store_save_ypso_peers(const uint8_t *p, size_t n);
 void store_save_ypso_open(bool open);
 void store_save_ypso(void *ctx, const ypso_state_t *st);
 void store_save_cgm(void *ctx, const cgm_state_t *st);
+bool store_load_air(air_state_t *st);
+void store_save_air(void *ctx, const air_state_t *st);
+/* The CareSens Air's vendor app key (AIR_KEY_LEN bytes), from the panel; never in the repository. */
+bool store_load_air_key(uint8_t key[AIR_KEY_LEN]);
+void store_save_air_key(const uint8_t *key); /* NULL: erase */
 
 /* panel.c: Wi-Fi (station or access point) and the HTTP control panel. */
 void panel_start(dash_pod_t *pod);

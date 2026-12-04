@@ -1,0 +1,682 @@
+/* Host tests for the simulated CareSens Air (components/cgmsim/src/air.c).
+ *
+ * The frame layouts are Juggluco's (AirGattCallback.java, air.hpp,
+ * java.cpp; GPL-3.0-or-later), mirrored for the sensor side. The app key here
+ * is a made-up test key, NOT the vendor's; the AES vector was made with
+ * `openssl enc -aes-256-cbc` from it, independently of the code under test.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+#include <stdbool.h>
+#include <stdlib.h>
+
+#include "air.h"
+#include "cgm.h"
+#include "mbedtls/aes.h"
+#include "test.h"
+
+#define TEST_KEY "TEST-ONLY-not-the-vendor-key-000" /* 32 bytes, synthetic */
+#define SERIAL "ZZSIM0012345"
+
+/* ---- a fake radio and clock ------------------------------------------------- */
+
+#define MAX_SENT 400
+
+typedef struct {
+    int64_t now;
+    struct {
+        int conn;
+        air_chr_t chr;
+        uint8_t p[256];
+        size_t n;
+    } sent[MAX_SENT];
+    int n_sent;
+    bool advertising;
+    char adv_name[16];
+    int disconnects[AIR_CONNS];
+    int forgets;
+    air_peer_t forgot;
+    int saves;
+} afake_t;
+
+static afake_t af;
+
+static void a_send(void *ctx, int conn, air_chr_t chr, const uint8_t *p, size_t n)
+{
+    if (af.n_sent < MAX_SENT && n <= sizeof af.sent[0].p) {
+        af.sent[af.n_sent].conn = conn;
+        af.sent[af.n_sent].chr = chr;
+        memcpy(af.sent[af.n_sent].p, p, n);
+        af.sent[af.n_sent].n = n;
+        af.n_sent++;
+    }
+}
+static air_t *disc_target;
+static void a_disconnect(void *ctx, int conn)
+{
+    af.disconnects[conn]++;
+    if (disc_target) {
+        air_on_disconnect(disc_target, conn); /* the radio reports it */
+    }
+}
+static void a_advertise(void *ctx, bool on, const char *name, const uint8_t addr[6])
+{
+    af.advertising = on;
+    snprintf(af.adv_name, sizeof af.adv_name, "%s", name);
+}
+static void a_forget(void *ctx, const air_peer_t *p)
+{
+    af.forgets++;
+    af.forgot = *p;
+}
+static int64_t a_now(void *ctx) { return af.now; }
+static void a_save(void *ctx, const air_state_t *st) { af.saves++; }
+
+static const air_io_t aio = {
+    .send = a_send,
+    .disconnect = a_disconnect,
+    .advertise = a_advertise,
+    .forget_bond = a_forget,
+    .now = a_now,
+    .save = a_save,
+};
+
+static void clear(void) { af.n_sent = 0; }
+static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
+static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+
+static const air_peer_t PHONE = {1, {0x11, 0x22, 0x33, 0x44, 0x55, 0xc6}};
+static const air_peer_t WATCH = {0, {0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6}};
+static const air_peer_t OTHER = {1, {0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xf6}};
+
+/* A fresh simulated Air with the test serial, connected on link 0 from peer,
+ * subscribed to everything, MTU 247. */
+static air_t A;
+static void fresh(void)
+{
+    memset(&af, 0, sizeof af);
+    af.now = 1700000000;
+    air_state_t st;
+    air_state_fresh(&st, SERIAL, 123456, af.now);
+    air_init(&A, &st, &aio, true);
+    disc_target = &A;
+}
+
+/* A central connects: the radio stops that advertising set by itself. */
+static bool connect_from(int conn, const air_peer_t *peer)
+{
+    af.advertising = false;
+    return air_on_connect(&A, conn, peer);
+}
+
+static void link_up(int conn, const air_peer_t *peer)
+{
+    CHECK(connect_from(conn, peer));
+    air_on_mtu(&A, conn, 247);
+    for (int c = 0; c < AIR_CHR_COUNT; c++) {
+        air_on_subscribe(&A, conn, (air_chr_t)c, true);
+    }
+}
+
+/* Pairs with the PIN on link conn and checks the verdict. */
+static air_bond_t pair(int conn, const air_peer_t *peer)
+{
+    link_up(conn, peer);
+    if (!air_may_pair(&A, conn)) {
+        return AIR_REFUSE_LIMIT; /* refused before the PIN */
+    }
+    return air_on_encrypted(&A, conn, peer, true, true);
+}
+
+static void write(int conn, air_chr_t chr, const char *h)
+{
+    uint8_t b[64];
+    size_t n = hex(h, b);
+    CHECK(air_on_write(&A, conn, chr, b, n) == AIR_WRITE_OK);
+}
+
+static void add_readings(uint32_t from, uint32_t to, uint16_t g)
+{
+    for (uint32_t s = from; s <= to; s++) {
+        af.now = A.st.activated + (int64_t)(s - 1) * AIR_INTERVAL;
+        air_add_reading(&A, s, g);
+    }
+}
+
+/* ---- the CRC, the key, the sensor info ------------------------------------------ */
+
+static void test_crc(void)
+{
+    CHECK(air_crc16((const uint8_t *)"123456789", 9) == 0x29b1);
+    CHECK(air_crc16(NULL, 0) == 0xffff);
+    /* Juggluco's byte-wise form (crcver1), ported as a second oracle. */
+    uint8_t buf[300];
+    for (int i = 0; i < 300; i++) {
+        buf[i] = (uint8_t)(i * 37 + 11);
+    }
+    uint32_t total = 0xffff;
+    for (int i = 0; i < 300; i++) {
+        uint32_t i2 = (((total << 8) | (total >> 8)) & 0xffff) ^ buf[i];
+        uint32_t i10 = i2 ^ ((i2 & 0xff) >> 4);
+        uint32_t i11 = i10 ^ ((i10 << 12) & 0xffff);
+        total = i11 ^ (((i11 & 0xff) << 5) & 0xffff);
+    }
+    CHECK(air_crc16(buf, 300) == (uint16_t)total);
+}
+
+static void test_auth_frame(void)
+{
+    uint8_t f[AIR_AUTH_LEN], want[18];
+    CHECK(air_auth_frame((const uint8_t *)TEST_KEY, SERIAL, f));
+    hex("c001ebc94cb7a92bf9afc90af6703377d67d", want); /* openssl, see the top */
+    CHECK_BYTES(f, sizeof f, want, sizeof want);
+    /* Decrypts back to the serial with PKCS#7 padding, under IV last6+last6+last4. */
+    mbedtls_aes_context aes;
+    mbedtls_aes_init(&aes);
+    mbedtls_aes_setkey_dec(&aes, (const uint8_t *)TEST_KEY, 256);
+    uint8_t iv[16], plain[16];
+    memcpy(iv, "0123450123452345", 16);
+    mbedtls_aes_crypt_cbc(&aes, MBEDTLS_AES_DECRYPT, 16, iv, f + 2, plain);
+    mbedtls_aes_free(&aes);
+    CHECK(memcmp(plain, SERIAL, 12) == 0 && plain[12] == 4 && plain[15] == 4);
+    CHECK(!air_auth_frame((const uint8_t *)TEST_KEY, "SHORT", f));
+}
+
+static void test_info_blob(void)
+{
+    air_state_t st;
+    air_state_fresh(&st, SERIAL, 1, 0);
+    uint8_t b[AIR_INFO_LEN];
+    air_info_blob(&st, false, b);
+    uint16_t crc = (uint16_t)(b[AIR_INFO_LEN - 2] << 8 | b[AIR_INFO_LEN - 1]);
+    CHECK(air_crc16(b, AIR_INFO_LEN - 2) == crc);
+    CHECK(memcmp(b + 35, SERIAL, 12) == 0); /* sensor_id */
+    CHECK(b[71] >= 2);                        /* mCLibraryVersion: Juggluco reads the rest from 2 */
+    CHECK(le16(b + 55) == AIR_INTERVAL);
+    air_info_blob(&st, true, b);
+    CHECK(air_crc16(b, AIR_INFO_LEN - 2) != (uint16_t)(b[AIR_INFO_LEN - 2] << 8 | b[AIR_INFO_LEN - 1]));
+}
+
+static void test_identity(void)
+{
+    fresh();
+    char name[16];
+    air_name(&A.st, name);
+    CHECK(strcmp(name, "CSAir 2345") == 0);
+    air_state_t st;
+    air_state_fresh(&st, NULL, 0, 0);
+    CHECK(strncmp(st.serial, "ZZSIM", 5) == 0 && strlen(st.serial) == 12); /* clearly not a real serial */
+    CHECK(st.pin >= 100000 && st.pin <= 999999);
+    CHECK((st.addr[5] & 0xc0) == 0xc0);
+    CHECK(st.device_changes == 1 && st.refuse_previous && !st.same_repair_counts && st.max_conns == 1);
+    CHECK(!air_valid_serial("abc") && !air_valid_serial("ZZSIM00123456") && air_valid_serial(SERIAL));
+    uint8_t out[32];
+    size_t n = air_on_read(&A, 0, AIR_CHR_SERIAL, out, sizeof out);
+    CHECK(n == 12 && memcmp(out, SERIAL, 12) == 0);
+    n = air_on_read(&A, 0, AIR_CHR_SW, out, sizeof out);
+    CHECK(n == 3 && memcmp(out, "1.5", 3) == 0);
+    n = air_on_read(&A, 0, AIR_CHR_FW, out, sizeof out);
+    out[n] = 0;
+    CHECK(strcmp((char *)out, "500.300.1.1") >= 0); /* Juggluco's floor */
+    /* Advertising, as a sensor: whenever there is room for a link. */
+    air_tick(&A);
+    CHECK(af.advertising && strcmp(af.adv_name, "CSAir 2345") == 0);
+    CHECK(connect_from(0, &PHONE));
+    air_tick(&A);
+    CHECK(!af.advertising);
+    air_set_signal_loss(&A, true);
+    air_tick(&A);
+    CHECK(!af.advertising && !A.conn[0].used);
+}
+
+/* ---- the bond slot and device changes -------------------------------------------- */
+
+static void test_bond_rules(void)
+{
+    fresh();
+    /* Before the bond: the secure characteristics refuse. */
+    link_up(0, &PHONE);
+    uint8_t c001[2] = {0xc0, 0x01};
+    CHECK(air_on_write(&A, 0, AIR_CHR_CONTROL, c001, 2) == AIR_WRITE_AUTH);
+    CHECK(air_on_write(&A, 0, AIR_CHR_RECORDS, c001, 2) == AIR_WRITE_AUTH);
+    /* Just Works (no PIN) is refused. */
+    CHECK(air_on_encrypted(&A, 0, &PHONE, false, true) == AIR_REFUSE_UNAUTH);
+    CHECK(af.disconnects[0] == 1 && !A.st.bonded);
+    /* First pairing with the PIN. */
+    CHECK(pair(0, &PHONE) == AIR_BOND_FIRST);
+    CHECK(A.st.bonded && A.st.changes_used == 0);
+    air_on_disconnect(&A, 0);
+    /* The holder reconnects with its keys. */
+    link_up(0, &PHONE);
+    CHECK(air_on_encrypted(&A, 0, &PHONE, true, false) == AIR_BOND_OK);
+    air_on_disconnect(&A, 0);
+    /* Another central with stale keys (an old sensor's): refused, keys dropped. */
+    af.forgets = 0;
+    link_up(0, &OTHER);
+    CHECK(air_on_encrypted(&A, 0, &OTHER, true, false) == AIR_REFUSE_STALE);
+    CHECK(af.forgets == 1 && memcmp(&af.forgot, &OTHER, sizeof OTHER) == 0);
+    /* The one device change: the watch takes the slot, the phone's keys go. */
+    af.forgets = 0;
+    CHECK(pair(0, &WATCH) == AIR_BOND_CHANGE);
+    CHECK(A.st.changes_used == 1 && memcmp(&A.st.peer, &WATCH, sizeof WATCH) == 0);
+    CHECK(af.forgets == 1 && memcmp(&af.forgot, &PHONE, sizeof PHONE) == 0);
+    air_on_disconnect(&A, 0);
+    /* Switching back to the phone fails (refused before the PIN, by address). */
+    link_up(0, &PHONE);
+    CHECK(!air_may_pair(&A, 0));
+    air_on_disconnect(&A, 0);
+    /* And by identity, if it came from another address. */
+    link_up(0, &OTHER);
+    A.st.device_changes = 5;
+    CHECK(air_may_pair(&A, 0));
+    CHECK(air_on_encrypted(&A, 0, &PHONE, true, true) == AIR_REFUSE_PREVIOUS);
+    A.st.device_changes = 1;
+    /* A third central: the limit. */
+    CHECK(pair(0, &OTHER) == AIR_REFUSE_LIMIT);
+    air_on_disconnect(&A, 0);
+    link_up(0, &OTHER);
+    air_may_pair(&A, 0);
+    CHECK(air_on_encrypted(&A, 0, &OTHER, true, true) == AIR_REFUSE_LIMIT);
+    CHECK(memcmp(&A.st.peer, &WATCH, sizeof WATCH) == 0);
+    /* Switching again to the second (the holder) works: it is current. */
+    link_up(0, &WATCH);
+    CHECK(air_on_encrypted(&A, 0, &WATCH, true, false) == AIR_BOND_OK);
+    air_on_disconnect(&A, 0);
+    /* The holder pairing again (lost keys): free by default... */
+    CHECK(pair(0, &WATCH) == AIR_BOND_SAME);
+    air_on_disconnect(&A, 0);
+    CHECK(A.st.changes_used == 1);
+    /* ...or a change, by the setting. */
+    air_set_rules(&A, 2, true, true, 1);
+    CHECK(pair(0, &WATCH) == AIR_BOND_CHANGE);
+    air_on_disconnect(&A, 0);
+    CHECK(A.st.changes_used == 2);
+    CHECK(pair(0, &WATCH) == AIR_REFUSE_LIMIT);
+    air_on_disconnect(&A, 0);
+
+    /* Without "switching back fails", only the counter decides. */
+    fresh();
+    air_set_rules(&A, 3, false, false, 1);
+    CHECK(pair(0, &PHONE) == AIR_BOND_FIRST);
+    air_on_disconnect(&A, 0);
+    CHECK(pair(0, &WATCH) == AIR_BOND_CHANGE);
+    air_on_disconnect(&A, 0);
+    CHECK(pair(0, &PHONE) == AIR_BOND_CHANGE);
+    air_on_disconnect(&A, 0);
+    CHECK(A.st.changes_used == 2);
+    /* Device changes 0: no change at all. */
+    fresh();
+    air_set_rules(&A, 0, true, false, 1);
+    CHECK(pair(0, &PHONE) == AIR_BOND_FIRST);
+    air_on_disconnect(&A, 0);
+    CHECK(pair(0, &WATCH) == AIR_REFUSE_LIMIT);
+    air_on_disconnect(&A, 0);
+    /* The panel empties the slot: the next pairing is a first one again. */
+    air_forget_bond(&A, true);
+    CHECK(!A.st.bonded && A.st.changes_used == 0);
+    CHECK(pair(0, &WATCH) == AIR_BOND_FIRST);
+}
+
+static void test_connections(void)
+{
+    fresh();
+    CHECK(connect_from(0, &PHONE));
+    CHECK(!connect_from(1, &WATCH)); /* one at a time */
+    air_set_rules(&A, 1, true, false, 2);
+    air_tick(&A);
+    CHECK(af.advertising); /* room for a second */
+    CHECK(connect_from(1, &WATCH));
+    air_tick(&A);
+    CHECK(!af.advertising);
+    /* A device change drops the old holder's live link. */
+    air_on_disconnect(&A, 0);
+    air_on_disconnect(&A, 1);
+    CHECK(pair(0, &PHONE) == AIR_BOND_FIRST);
+    CHECK(pair(1, &WATCH) == AIR_BOND_CHANGE);
+    CHECK(!A.conn[0].used && A.conn[1].used);
+}
+
+/* ---- the frames ---------------------------------------------------------------- */
+
+static void bonded(void)
+{
+    fresh();
+    CHECK(pair(0, &PHONE) == AIR_BOND_FIRST);
+    clear();
+}
+
+static void test_handshake(void)
+{
+    bonded();
+    /* Juggluco's 35 bytes: C0 03 "csair", zeros, [34] = 1 for an unused sensor. */
+    uint8_t b[AIR_HANDSHAKE_LEN] = {0xc0, 0x03, 'c', 's', 'a', 'i', 'r'};
+    b[34] = 1;
+    CHECK(air_on_write(&A, 0, AIR_CHR_HANDSHAKE, b, sizeof b) == AIR_WRITE_OK);
+    CHECK(af.n_sent == 1 && af.sent[0].chr == AIR_CHR_HANDSHAKE && af.sent[0].n == AIR_HANDSHAKE_LEN);
+    CHECK(memcmp(af.sent[0].p, "\xc0\x03" "csair", 7) == 0 && af.sent[0].p[34] == 0);
+    /* The handshake point works before the bond too. */
+    fresh();
+    link_up(0, &PHONE);
+    A.st.handshake_result = 1; /* DEVICE MATCH FAILED, from the panel */
+    CHECK(air_on_write(&A, 0, AIR_CHR_HANDSHAKE, b, sizeof b) == AIR_WRITE_OK);
+    CHECK(af.n_sent == 1 && af.sent[0].p[34] == 1);
+}
+
+static void test_app_info(void)
+{
+    bonded();
+    af.now = A.st.activated + 1000;
+    /* No key entered: the check is skipped and the flag says OK. */
+    uint8_t f[AIR_AUTH_LEN];
+    air_auth_frame((const uint8_t *)TEST_KEY, SERIAL, f);
+    CHECK(air_on_write(&A, 0, AIR_CHR_CONTROL, f, sizeof f) == AIR_WRITE_OK);
+    CHECK(af.n_sent == 1 && af.sent[0].chr == AIR_CHR_CONTROL && af.sent[0].n == AIR_APPINFO_LEN);
+    const uint8_t *r = af.sent[0].p;
+    CHECK(r[0] == 0xc0 && r[1] == 0x01);
+    CHECK(le32(r + 2) == 1000); /* unsynced: seconds since the start */
+    CHECK(r[10] == 30 && le16(r + 11) == 10000);
+    CHECK(r[30] == 0 && r[31] == 1);
+    CHECK(A.key_check == AIR_KEY_SKIPPED);
+    /* The synthetic key: right frame passes... */
+    air_set_key(&A, (const uint8_t *)TEST_KEY);
+    clear();
+    CHECK(air_on_write(&A, 0, AIR_CHR_CONTROL, f, sizeof f) == AIR_WRITE_OK);
+    CHECK(af.sent[0].p[31] == 1 && A.key_check == AIR_KEY_PASSED);
+    /* ...a wrong one fails, and that link gets no records. */
+    f[5] ^= 1;
+    clear();
+    air_on_write(&A, 0, AIR_CHR_CONTROL, f, sizeof f);
+    CHECK(af.sent[0].p[31] == 0 && A.key_check == AIR_KEY_FAILED);
+    add_readings(1, 3, 120);
+    clear();
+    write(0, AIR_CHR_RECORDS, "c40100000000");
+    CHECK(af.n_sent == 0);
+    /* Software 1.3: the legacy C0 01, no key check. */
+    bonded();
+    A.st.sw = 13;
+    write(0, AIR_CHR_CONTROL, "c001102700000000010000");
+    CHECK(A.key_check == AIR_KEY_LEGACY && af.n_sent == 1);
+}
+
+static void test_start_and_time(void)
+{
+    bonded();
+    af.now = A.st.activated + 600;
+    write(0, AIR_CHR_CONTROL, "c00200000000");
+    CHECK(af.n_sent == 1 && af.sent[0].n == 14 && af.sent[0].p[0] == 0xc0 && af.sent[0].p[1] == 0x02);
+    float eapp;
+    uint32_t v = le32(af.sent[0].p + 2);
+    memcpy(&eapp, &v, 4);
+    CHECK(eapp > 0.29f && eapp < 0.31f);
+    CHECK(le32(af.sent[0].p + 10) == 600);
+    CHECK(A.st.started);
+    /* Time sync: C3 02 + Unix seconds. */
+    clear();
+    write(0, AIR_CHR_CONTROL, "c302f0e1d2c3");
+    CHECK(af.n_sent == 1 && af.sent[0].p[0] == 0xc3 && af.sent[0].p[1] == 0x02);
+    CHECK(A.st.clock_synced && air_sensor_time(&A.st, af.now) == 0xc3d2e1f0);
+    af.now += 10;
+    CHECK(air_sensor_time(&A.st, af.now) == 0xc3d2e1f0 + 10);
+}
+
+static void test_guard(void)
+{
+    bonded();
+    air_set_behaviour(&A, 15, 0, false, 0); /* accept neither start nor time sync */
+    write(0, AIR_CHR_CONTROL, "c302f0e1d2c3");
+    CHECK(!A.st.clock_synced && A.guard_count == 1);
+    CHECK(af.n_sent == 1); /* still answered: the driver goes on, the log says it */
+    write(0, AIR_CHR_CONTROL, "c00207000000");
+    CHECK(!A.st.started && A.st.user_id == 0 && A.guard_count == 2);
+    write(0, AIR_CHR_CONTROL, "c601");
+    write(0, AIR_CHR_CONTROL, "cd01");
+    write(0, AIR_CHR_CONTROL, "cc01");
+    write(0, AIR_CHR_RECORDS, "ee01");
+    CHECK(A.guard_count == 6);
+    CHECK(strstr(A.guard_last, "EE 01") != NULL);
+    char js[1400];
+    CHECK(air_status_json(&A, js, sizeof js) > 0 && strstr(js, "\"guardCount\":6") != NULL);
+}
+
+static void test_sensor_info(void)
+{
+    bonded();
+    write(0, AIR_CHR_CONTROL, "c201");
+    for (int i = 0; i < 10; i++) {
+        air_service(&A);
+    }
+    /* MTU 247: 242-byte chunks, C2 01 then C2 02s, then C2 03. */
+    CHECK(af.n_sent == 4);
+    uint8_t got[AIR_INFO_LEN], want[AIR_INFO_LEN];
+    size_t pos = 0;
+    for (int i = 0; i < af.n_sent - 1; i++) {
+        CHECK(af.sent[i].p[0] == 0xc2 && af.sent[i].p[1] == (i ? 2 : 1));
+        memcpy(got + pos, af.sent[i].p + 2, af.sent[i].n - 2);
+        pos += af.sent[i].n - 2;
+    }
+    CHECK(af.sent[af.n_sent - 1].p[0] == 0xc2 && af.sent[af.n_sent - 1].p[1] == 3);
+    air_info_blob(&A.st, false, want);
+    CHECK_BYTES(got, pos, want, sizeof want);
+    CHECK(air_crc16(got, AIR_INFO_LEN - 2) == (uint16_t)(got[724] << 8 | got[725]));
+    /* A smaller MTU: smaller chunks, the same blob. The CRC switch spoils it. */
+    clear();
+    air_on_mtu(&A, 0, 100);
+    air_set_switches(&A, false, true, false);
+    write(0, AIR_CHR_CONTROL, "c201");
+    for (int i = 0; i < 20; i++) {
+        air_service(&A);
+    }
+    pos = 0;
+    for (int i = 0; i < af.n_sent - 1; i++) {
+        CHECK(af.sent[i].n <= 97);
+        memcpy(got + pos, af.sent[i].p + 2, af.sent[i].n - 2);
+        pos += af.sent[i].n - 2;
+    }
+    CHECK(pos == AIR_INFO_LEN && af.n_sent == 9);
+    CHECK(air_crc16(got, AIR_INFO_LEN - 2) != (uint16_t)(got[724] << 8 | got[725]));
+}
+
+/* ---- records, the 12-hour store, backfill ------------------------------------------- */
+
+static int records_sent(uint32_t *seqs, int cap)
+{
+    int n = 0;
+    for (int i = 0; i < af.n_sent; i++) {
+        if (af.sent[i].chr == AIR_CHR_RECORDS && af.sent[i].p[0] == 0xc5 && n < cap) {
+            seqs[n++] = le32(af.sent[i].p + 12);
+        }
+    }
+    return n;
+}
+
+static void drain(void)
+{
+    for (int i = 0; i < 100; i++) {
+        air_service(&A);
+    }
+}
+
+static void test_records(void)
+{
+    bonded();
+    add_readings(1, 3, 100);
+    add_readings(4, 4, 160);
+    CHECK(A.st.n_rec == 4);
+    /* C4 01 from 2: two records after it. */
+    clear();
+    write(0, AIR_CHR_RECORDS, "c40102000000");
+    CHECK(af.n_sent == 1 && af.sent[0].n == 4 && af.sent[0].p[0] == 0xc4 && le16(af.sent[0].p + 2) == 2);
+    write(0, AIR_CHR_RECORDS, "c501");
+    drain();
+    uint32_t seqs[200];
+    CHECK(records_sent(seqs, 200) == 2 && seqs[0] == 3 && seqs[1] == 4);
+    /* The record: Juggluco's AirData layout. */
+    const uint8_t *r = af.sent[af.n_sent - 1].p;
+    CHECK(af.sent[af.n_sent - 1].n == AIR_RECORD_LEN);
+    CHECK(r[0] == 0xc5 && r[1] == 0x01 && r[2] == 0);
+    CHECK(le32(r + 12) == 4);
+    CHECK(le32(r + 16) == 3 * AIR_INTERVAL); /* unsynced clock: seconds since the start */
+    CHECK(le16(r + 22) == 3350);
+    /* 30 samples from 100 to 160 mg/dL on the synthetic line (+-4 noise). */
+    int first = le16(r + 24), last = le16(r + 24 + 58);
+    CHECK(abs(first - (AIR_ADC_BASE + AIR_ADC_PER_MGDL * 102)) <= 4);
+    CHECK(abs(last - (AIR_ADC_BASE + AIR_ADC_PER_MGDL * 160)) <= 4);
+    for (int i = 1; i < 30; i++) {
+        CHECK(le16(r + 24 + 2 * i) + 8 >= le16(r + 22 + 2 * i)); /* rising */
+    }
+    /* From 0: everything. */
+    clear();
+    write(0, AIR_CHR_RECORDS, "c40100000000");
+    CHECK(le16(af.sent[0].p + 2) == 4);
+    write(0, AIR_CHR_RECORDS, "c501");
+    drain();
+    CHECK(records_sent(seqs, 200) == 4 && seqs[0] == 1 && seqs[3] == 4);
+    /* C5 01 without a C4 01 on this link sends nothing. */
+    air_on_disconnect(&A, 0);
+    link_up(0, &PHONE);
+    air_on_encrypted(&A, 0, &PHONE, true, false);
+    clear();
+    write(0, AIR_CHR_RECORDS, "c501");
+    drain();
+    CHECK(af.n_sent == 0);
+}
+
+static void test_store_and_gaps(void)
+{
+    bonded();
+    /* 12 hours kept: 200 readings leave 57..200. */
+    add_readings(1, 200, 110);
+    CHECK(A.st.n_rec == AIR_STORE && A.st.rec[0].seq == 57 && A.st.rec[AIR_STORE - 1].seq == 200);
+    clear();
+    write(0, AIR_CHR_RECORDS, "c40100000000");
+    CHECK(le16(af.sent[0].p + 2) == AIR_STORE);
+    write(0, AIR_CHR_RECORDS, "c501");
+    drain();
+    uint32_t seqs[200];
+    CHECK(records_sent(seqs, 200) == AIR_STORE && seqs[0] == 57 && seqs[AIR_STORE - 1] == 200);
+    /* The gap switch: 201..203 are skipped, their numbers too. */
+    air_set_switches(&A, true, false, false);
+    add_readings(201, 203, 110);
+    air_set_switches(&A, false, false, false);
+    add_readings(204, 205, 110);
+    clear();
+    write(0, AIR_CHR_RECORDS, "c401c8000000"); /* from 200 */
+    CHECK(le16(af.sent[0].p + 2) == 2);
+    write(0, AIR_CHR_RECORDS, "c501");
+    drain();
+    CHECK(records_sent(seqs, 200) == 2 && seqs[0] == 204 && seqs[1] == 205);
+    /* The board was off for an hour: the sensor kept recording, at the value now. */
+    add_readings(218, 218, 140);
+    CHECK(A.st.rec[A.st.n_rec - 1].seq == 218 && A.st.rec[A.st.n_rec - 13].seq == 206);
+    CHECK(A.st.rec[A.st.n_rec - 1].glucose == 140 && A.st.rec[A.st.n_rec - 2].glucose == 110);
+    /* Records keep their own time: synced later, an old record's stays. */
+    uint32_t t205 = 0;
+    for (int i = 0; i < A.st.n_rec; i++) {
+        if (A.st.rec[i].seq == 205) {
+            t205 = A.st.rec[i].t;
+        }
+    }
+    CHECK(t205 == 204 * AIR_INTERVAL);
+}
+
+static void test_ended_and_reset(void)
+{
+    bonded();
+    add_readings(1, 2, 120);
+    air_set_switches(&A, false, false, true);
+    write(0, AIR_CHR_CONTROL, "c001");
+    CHECK(af.n_sent == 1 && af.sent[0].n == 2 && af.sent[0].p[0] == 0xcc && af.sent[0].p[1] == 0x02);
+    clear();
+    write(0, AIR_CHR_RECORDS, "c40100000000");
+    CHECK(le16(af.sent[0].p + 2) == 0);
+    add_readings(3, 3, 120);
+    CHECK(A.st.n_rec == 2); /* nothing new */
+    /* 15 days end it too. */
+    bonded();
+    af.now = A.st.activated + AIR_SESSION;
+    write(0, AIR_CHR_CONTROL, "c001");
+    CHECK(af.sent[0].p[0] == 0xcc);
+    /* CD 02: the reset goes out, the bond is forgotten. */
+    bonded();
+    air_reset(&A);
+    CHECK(af.n_sent == 1 && af.sent[0].p[0] == 0xcd && af.sent[0].p[1] == 0x02);
+    CHECK(!A.st.bonded && af.forgets == 1 && !A.conn[0].used);
+    CHECK(pair(0, &PHONE) == AIR_BOND_FIRST && A.st.changes_used == 0); /* the same phone pairs afresh */
+}
+
+static void test_push_held(void)
+{
+    bonded();
+    add_readings(1, 1, 120);
+    write(0, AIR_CHR_RECORDS, "c40101000000");
+    write(0, AIR_CHR_RECORDS, "c501");
+    drain();
+    clear();
+    add_readings(2, 2, 120);
+    drain();
+    CHECK(af.n_sent == 0); /* default: a held link waits to be asked */
+    /* The setting: a held link gets what it has not had, unasked. */
+    air_set_behaviour(&A, 15, AIR_ACCEPT_START | AIR_ACCEPT_TIME, true, 0);
+    add_readings(3, 3, 120);
+    drain();
+    uint32_t seqs[4];
+    CHECK(records_sent(seqs, 4) == 2 && seqs[0] == 2 && seqs[1] == 3);
+    clear();
+    add_readings(4, 4, 120);
+    drain();
+    CHECK(records_sent(seqs, 4) == 1 && seqs[0] == 4);
+}
+
+/* ---- with the glucose model ----------------------------------------------------------- */
+
+static air_t *glue_air;
+static void g_reading(void *ctx, const cgm_reading_t *r) { air_add_reading(glue_air, r->seq, r->glucose); }
+static void g_send(void *ctx, cgm_chr_t chr, const uint8_t *p, size_t n) {}
+static void g_disc(void *ctx) {}
+static int g_adv;
+static void g_advertise(void *ctx, bool on, const char *name, const uint8_t addr[6]) { g_adv += on; }
+
+static void test_with_cgm(void)
+{
+    fresh();
+    glue_air = &A;
+    static const cgm_io_t gio = {
+        .send = g_send, .disconnect = g_disc, .advertise = g_advertise, .now = a_now, .on_reading = g_reading,
+    };
+    static cgm_t c;
+    cgm_state_t st;
+    cgm_state_fresh(&st, CGM_AIR, "2345", af.now);
+    st.glucose = 150;
+    cgm_init(&c, &st, &gio);
+    char name[16];
+    cgm_name(&c.st, name);
+    CHECK(strcmp(name, "CSAir 2345") == 0);
+    for (int i = 0; i < 3 * AIR_INTERVAL; i++) {
+        af.now++;
+        cgm_tick(&c);
+    }
+    CHECK(g_adv == 0); /* the Dexcom radio stays quiet */
+    CHECK(A.st.n_rec == 4 && A.st.rec[0].seq == 1 && A.st.rec[0].glucose == 150);
+    CHECK(cgm_current_state(&c.st, af.now) == CGM_STATE_OK); /* no warm-up: raw from the start */
+}
+
+void test_air_all(void)
+{
+    int before = checks;
+    test_crc();
+    test_auth_frame();
+    test_info_blob();
+    test_identity();
+    test_bond_rules();
+    test_connections();
+    test_handshake();
+    test_app_info();
+    test_start_and_time();
+    test_guard();
+    test_sensor_info();
+    test_records();
+    test_store_and_gaps();
+    test_ended_and_reset();
+    test_push_held();
+    test_with_cgm();
+    printf("  CareSens Air: %d checks\n", checks - before);
+}

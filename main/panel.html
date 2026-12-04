@@ -118,6 +118,7 @@
       <button type="button" data-kind="0">No CGM</button>
       <button type="button" data-kind="6">Dexcom G6</button>
       <button type="button" data-kind="7">Dexcom G7</button>
+      <button type="button" data-kind="10">CareSens Air</button>
     </div>
     <div class="muted" style="margin-top:10px">One sensor at a time; starting one replaces the current sensor. Made-up readings: use only a test phone that controls no real pump or pod.</div>
   </section>
@@ -153,6 +154,69 @@
         <div style="flex:0"><button class="primary" id="g7New">Start a new G7 sensor</button></div>
       </div>
       <div class="muted" style="margin-top:8px">The G7 carries its pairing code in the advertisement; the app finds it (DXCM…) by itself, no code to type. Starting a new sensor makes a new one with a new code.</div>
+    </div>
+
+    <div class="subbox" id="airBox" hidden>
+      <h3>CareSens Air (simulated)</h3>
+      <dl>
+        <dt>Serial</dt><dd id="airSerial">—</dd>
+        <dt>PIN</dt><dd id="airPin" style="font-size:20px;letter-spacing:2px">—</dd>
+        <dt>Bond</dt><dd id="airBond">—</dd>
+        <dt>Device changes</dt><dd id="airChanges">—</dd>
+        <dt>App key check</dt><dd id="airKeyState">—</dd>
+        <dt>Records</dt><dd id="airRecords">—</dd>
+        <dt>Sensor clock</dt><dd id="airClock">—</dd>
+        <dt>Read-only guard</dt><dd id="airGuard">—</dd>
+      </dl>
+      <div class="row">
+        <div><label for="airSerialIn">Serial for a new sensor (blank: a made-up ZZSIM one)</label><input id="airSerialIn" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ZZSIM0012345"></div>
+        <div><label for="airPinIn">PIN (blank: random)</label><input id="airPinIn" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="123456"></div>
+        <div style="flex:0"><button class="primary" id="airNew">Start a new Air</button></div>
+        <div style="flex:0"><button id="airPinSet">Set PIN</button></div>
+      </div>
+      <div class="muted" style="margin-top:8px">Type the PIN on the phone or watch when it pairs (LE passkey). The record stream and control point need that bond. The name it advertises is “CSAir” and the serial's last 4. The serial is made up: it is not a real sensor's.</div>
+
+      <h3 style="margin-top:14px">Bond rules <span class="chip warn">UNVERIFIED</span></h3>
+      <div class="row">
+        <div><label for="airChangesIn">Device changes allowed</label><input type="number" id="airChangesIn" min="0" max="20" step="1"></div>
+        <div><label for="airConnsIn">Connections at once</label><select id="airConnsIn"><option value="1">One</option><option value="2">Two</option></select></div>
+        <div style="flex:0"><button id="airRulesSet">Apply</button></div>
+      </div>
+      <div class="actions">
+        <label style="display:flex;gap:8px;align-items:center;margin:0;font-size:14px;color:var(--fg)"><input type="checkbox" id="airPrevIn"> Switching back to an earlier central fails</label>
+        <label style="display:flex;gap:8px;align-items:center;margin:0;font-size:14px;color:var(--fg)"><input type="checkbox" id="airSameIn"> The bond holder pairing again uses a change</label>
+      </div>
+      <div class="actions">
+        <button id="airForget">Empty the bond slot</button>
+        <button id="airForgetAll">Empty it and reset the counter</button>
+        <button id="airReset">Transmitter reset (CD 02)</button>
+      </div>
+      <div class="muted" style="margin-top:8px">One bond slot: a new pairing replaces the old bond and uses one device change; past the limit it is refused, as the official app's “Device Change limit exceeded”. These rules are inferred from the manual and Juggluco, not tested on a sensor.</div>
+
+      <h3 style="margin-top:14px">Behaviour</h3>
+      <div class="row">
+        <div><label for="airSwIn">Software revision</label><select id="airSwIn"><option value="15">1.5 (C0 03 handshake, key check)</option><option value="14">1.4 (AES auth, no key-check flag)</option><option value="13">1.3 (legacy C0 01)</option></select></div>
+        <div><label for="airHsIn">C0 03 answer</label><select id="airHsIn"><option value="0">OK</option><option value="1">Device match failed</option><option value="2">App ID match failed</option><option value="3">Reconnect failed</option></select></div>
+        <div style="flex:0"><button id="airBehSet">Apply</button></div>
+      </div>
+      <div class="actions">
+        <label style="display:flex;gap:8px;align-items:center;margin:0;font-size:14px;color:var(--fg)"><input type="checkbox" id="airAcceptStartIn"> Accept C0 02 (start)</label>
+        <label style="display:flex;gap:8px;align-items:center;margin:0;font-size:14px;color:var(--fg)"><input type="checkbox" id="airAcceptTimeIn"> Accept C3 02 (time sync)</label>
+        <label style="display:flex;gap:8px;align-items:center;margin:0;font-size:14px;color:var(--fg)"><input type="checkbox" id="airPushIn"> Push new records on a held link <span class="chip warn">UNVERIFIED</span></label>
+      </div>
+      <div class="actions">
+        <label style="display:flex;gap:8px;align-items:center;margin:0;font-size:14px;color:var(--fg)"><input type="checkbox" id="airGapIn"> Gap (records not stored)</label>
+        <label style="display:flex;gap:8px;align-items:center;margin:0;font-size:14px;color:var(--fg)"><input type="checkbox" id="airCrcIn"> CRC error (sensor info)</label>
+        <label style="display:flex;gap:8px;align-items:center;margin:0;font-size:14px;color:var(--fg)"><input type="checkbox" id="airEndIn"> Sensor ended (CC 02)</label>
+      </div>
+      <div class="muted" style="margin-top:8px">A state-changing command the sim was not set to accept is answered but not applied, and logged here and in the board log.</div>
+
+      <h3 style="margin-top:14px">App key</h3>
+      <div class="row">
+        <div><label for="airKeyIn">Vendor app key for the C0 01 check (32 characters or 64 hex digits; blank clears)</label><input id="airKeyIn" type="password" autocomplete="off" spellcheck="false"></div>
+        <div style="flex:0"><button id="airKeySet">Save key</button></div>
+      </div>
+      <div class="muted" style="margin-top:8px">Kept in the board's flash, never shown and never in the repository. With no key the check is skipped and the sensor answers “passed”. The raw readings are made from the glucose below by a synthetic mapping, not the vendor's: the app's glucose will not equal the panel's.</div>
     </div>
 
     <div class="subbox">
@@ -337,9 +401,11 @@ function posixTZ(){
 
 /* ---- CGM ---- */
 const CGM_STATES = {1:'Stopped',2:'Warm-up',6:'OK',16:'Session failed',18:'Temporary issue',24:'Expired',25:'Sensor failed',26:'Session ended'};
-const KINDS = {0:'No CGM',6:'Dexcom G6',7:'Dexcom G7'};
+const KINDS = {0:'No CGM',6:'Dexcom G6',7:'Dexcom G7',10:'CareSens Air'};
 let cgmEdited = {}, cgmStatus = null, cgmFetched = 0, cgmFetchedAt = 0;
-['cgmGlucoseIn','cgmTrendIn','cgmStateIn','g6Id','cgmSourceIn','cgmIsfIn','cgmIcrIn','cgmBasalIn']
+['cgmGlucoseIn','cgmTrendIn','cgmStateIn','g6Id','cgmSourceIn','cgmIsfIn','cgmIcrIn','cgmBasalIn',
+ 'airChangesIn','airConnsIn','airPrevIn','airSameIn','airSwIn','airHsIn','airAcceptStartIn','airAcceptTimeIn','airPushIn',
+ 'airGapIn','airCrcIn','airEndIn']
   .forEach(id=>{ const e=$(id); if(e) e.oninput=()=>cgmEdited[id]=true; });
 
 async function cgmSend(body, done){
@@ -356,10 +422,51 @@ async function cgmSend(body, done){
 document.querySelectorAll('#cgmSel button').forEach(b=>b.onclick=()=>{
   const k = +b.dataset.kind;
   const id = k===6 ? $('g6Id').value.trim().toUpperCase() : '';
-  const what = k===6 ? (id ? 'a G6 transmitter '+id : 'a new G6 transmitter') : k===7 ? 'a new G7 sensor' : 'no CGM';
+  const what = k===6 ? (id ? 'a G6 transmitter '+id : 'a new G6 transmitter') : k===7 ? 'a new G7 sensor' : k===10 ? 'a new CareSens Air (simulated)' : 'no CGM';
   if(k && !sure('Start '+what+'? Use it only with a test phone that controls no real pump or pod.')) return;
+  if(k===10){ airNew(); return; }
   cgmSend({command:'cgmNew', kind:k, id:id}, k ? 'Started '+what : 'CGM off');
 });
+/* The CareSens Air's box. */
+function airNew(){
+  const body = {command:'cgmNew', kind:10, serial:$('airSerialIn').value.trim().toUpperCase()};
+  const pin = $('airPinIn').value.trim(); if(pin) body.pin = +pin;
+  cgmSend(body, 'Started a CareSens Air (simulated)');
+}
+$('airNew').onclick = ()=>{ if(!sure('Start a new CareSens Air? The bond and the records start again.')) return; airNew(); };
+$('airPinSet').onclick = ()=>cgmSend({command:'airPin', pin:+$('airPinIn').value.trim()}, 'PIN set');
+$('airRulesSet').onclick = ()=>{ ['airChangesIn','airConnsIn','airPrevIn','airSameIn'].forEach(i=>cgmEdited[i]=false);
+  cgmSend({command:'airRules', deviceChanges:+$('airChangesIn').value, maxConns:+$('airConnsIn').value,
+    refusePrevious:$('airPrevIn').checked, sameRepairCounts:$('airSameIn').checked}, 'Bond rules applied'); };
+['airPrevIn','airSameIn'].forEach(i=>$(i).onchange=()=>$('airRulesSet').onclick());
+function airBeh(done){ ['airSwIn','airHsIn','airAcceptStartIn','airAcceptTimeIn','airPushIn'].forEach(i=>cgmEdited[i]=false);
+  cgmSend({command:'airBehaviour', sw:+$('airSwIn').value, handshakeResult:+$('airHsIn').value,
+    acceptStart:$('airAcceptStartIn').checked, acceptTime:$('airAcceptTimeIn').checked, pushHeld:$('airPushIn').checked}, done); }
+$('airBehSet').onclick = ()=>airBeh('Behaviour applied');
+['airAcceptStartIn','airAcceptTimeIn','airPushIn'].forEach(i=>$(i).onchange=()=>airBeh('Behaviour applied'));
+['airGapIn','airCrcIn','airEndIn'].forEach(i=>$(i).onchange=()=>{ ['airGapIn','airCrcIn','airEndIn'].forEach(j=>cgmEdited[j]=false);
+  cgmSend({command:'airSwitches', gap:$('airGapIn').checked, crcError:$('airCrcIn').checked, ended:$('airEndIn').checked}, 'Switches set'); });
+$('airForget').onclick = ()=>{ if(sure('Empty the bond slot? The holder must pair again.')) cgmSend({command:'airForgetBond'}, 'Bond slot emptied'); };
+$('airForgetAll').onclick = ()=>{ if(sure('Empty the bond slot and reset the device-change counter?')) cgmSend({command:'airForgetBond', resetChanges:true}, 'Bond slot and counter reset'); };
+$('airReset').onclick = ()=>{ if(sure('Send a transmitter reset (CD 02) and forget the bond?')) cgmSend({command:'airReset'}, 'Transmitter reset sent'); };
+$('airKeySet').onclick = ()=>{ const k=$('airKeyIn').value; $('airKeyIn').value='';
+  cgmSend({command:'airKey', key:k}, k ? 'App key saved' : 'App key cleared'); };
+function showAir(a, now){
+  $('airSerial').textContent = a.serial+' ('+a.name+')';
+  $('airPin').textContent = a.pin;
+  $('airBond').textContent = (a.bonded ? 'held by '+a.bondPeer : 'empty: the next central to pair takes it')
+    +' · '+a.conns+' of '+a.maxConns+' connected'+(a.lastBond ? ' · last: '+a.lastBond+' ('+ago(now-a.lastBondT)+' ago)' : '');
+  $('airChanges').textContent = a.changesUsed+' of '+a.deviceChanges+' used'+(a.previous ? ', '+a.previous+' earlier holder(s)' : '');
+  const ks = {none:'no C0 01 yet', passed:'passed', failed:'FAILED (no records on that link)', skipped:'skipped: no key entered', legacy:'none (software below 1.4)'};
+  $('airKeyState').textContent = (ks[a.keyCheck]||a.keyCheck)+' · key '+(a.keySet ? 'set' : 'not set');
+  $('airRecords').textContent = a.stored ? a.stored+' stored, '+a.firstSeq+' to '+a.lastSeq : 'none yet';
+  $('airClock').textContent = (a.clockSynced ? 'synced (C3 02)' : 'not synced: seconds since start')+(a.started ? ' · started (C0 02)' : '');
+  $('airGuard').textContent = a.guardCount ? a.guardCount+': '+a.guardLast : 'nothing refused';
+  const set=(id,v)=>{ if(!cgmEdited[id] && document.activeElement!==$(id)){ const e=$(id); if(e.type==='checkbox') e.checked=v; else e.value=v; } };
+  set('airChangesIn', a.deviceChanges); set('airConnsIn', String(a.maxConns)); set('airPrevIn', a.refusePrevious); set('airSameIn', a.sameRepairCounts);
+  set('airSwIn', a.sw.replace('.','')); set('airHsIn', String(a.handshakeResult)); set('airAcceptStartIn', a.acceptStart);
+  set('airAcceptTimeIn', a.acceptTime); set('airPushIn', a.pushHeld); set('airGapIn', a.gap); set('airCrcIn', a.crcError); set('airEndIn', a.ended);
+}
 $('g6New').onclick = ()=>{ const id=$('g6Id').value.trim().toUpperCase();
   if(!sure('Start '+(id?'G6 transmitter '+id:'a new G6 transmitter')+'?')) return;
   cgmSend({command:'cgmNew', kind:6, id:id}, 'Started a G6'); };
@@ -418,6 +525,8 @@ function showCgm(c){
   cgmStatus = c; cgmFetched = performance.now(); cgmFetchedAt = Date.now()/1000; cgmCountdown();
   $('g6Box').hidden = kind!==6;
   $('g7Box').hidden = kind!==7;
+  $('airBox').hidden = kind!==10;
+  if(kind===10 && c.air) showAir(c.air, now);
   if(kind===6 && document.activeElement!==$('g6Id') && !$('g6Id').value) $('g6Id').value = c.id || '';
   if(kind===7) $('g7Pair').textContent = (c.name||'—')+(c.id? ', code '+c.id : '');
   $('cgmGlucose').textContent = c.last && c.last.glucose ? c.last.glucose : c.glucose;
@@ -425,11 +534,11 @@ function showCgm(c){
   $('cgmArrow').textContent = tt.arrow; $('cgmTrendTxt').textContent = tt.text;
   const st = CGM_STATES[c.state] || ('state '+c.state);
   chip($('cgmState'), st+(c.forcedState?' (set)':''), c.state===6 ? 'ok' : c.state===2 ? 'warn' : 'bad');
-  $('cgmDevice').textContent = kind===6 ? 'Dexcom G6, transmitter '+c.id+' ('+c.name+')' : 'Dexcom G7, '+c.name;
+  $('cgmDevice').textContent = kind===6 ? 'Dexcom G6, transmitter '+c.id+' ('+c.name+')' : kind===10 ? 'CareSens Air (simulated), '+c.name+' — raw values only' : 'Dexcom G7, '+c.name;
   $('cgmAge').textContent = ago(now-(kind===6 ? c.sessionStart||now : c.activated))+(kind===6 && !c.sessionStart ? ' (no session)' : '')
     +(c.warmupDone>now ? ', warm-up ends in '+ago(c.warmupDone-now) : '');
   $('cgmLast').textContent = c.last ? (c.last.glucose ? c.last.glucose+' mg/dL' : 'no glucose')+', '+ago(now-c.last.t)+' ago, '+(c.last.sent ? 'sent' : 'not yet sent') : 'none';
-  $('cgmLink').textContent = c.connected ? 'phone connected' : c.signalLoss ? 'signal loss: not advertising' : c.advertising ? 'advertising' : 'waiting for the next reading';
+  $('cgmLink').textContent = kind===10 && c.air ? (c.air.conns ? c.air.conns+' central(s) connected' : c.signalLoss ? 'signal loss: not advertising' : 'advertising') : c.connected ? 'phone connected' : c.signalLoss ? 'signal loss: not advertising' : c.advertising ? 'advertising' : 'waiting for the next reading';
   if(!cgmEdited.cgmStateIn) $('cgmStateIn').value = String(c.forcedState);
   $('cgmLoss').checked = c.signalLoss;
   showPerson(c);

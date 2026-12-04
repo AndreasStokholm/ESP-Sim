@@ -1,7 +1,8 @@
 /*
  * The simulated CGM on the board: wires the portable G6/G7 engine (cgmsim)
  * to the radio, the clock and flash, ticks it once a second, and takes the
- * control panel's commands.
+ * control panel's commands. A CareSens Air (air.c) takes its readings from
+ * the same glucose model and has its own radio half (ble_air_*).
  *
  * TEST EQUIPMENT ONLY: the readings are made up. Never let an app that
  * controls a real pump or pod read them.
@@ -22,6 +23,7 @@
 static const char *TAG = "cgm";
 
 static cgm_t cgm;
+static air_t air;
 static SemaphoreHandle_t mu;
 
 static int64_t now_s(void *ctx)
@@ -70,6 +72,23 @@ static int64_t pump_insulin(void *ctx)
     return (int64_t)p->delivered * 5 + pod_basal_milli / 1000;
 }
 
+/* Each reading of the glucose model goes into the Air's record store. A
+ * forced Dexcom state leaves no glucose: the panel's value stands in. */
+static void on_reading(void *ctx, const cgm_reading_t *r)
+{
+    air_add_reading(&air, r->seq, r->glucose ? r->glucose : cgm.st.glucose);
+}
+
+static const air_io_t air_io = {
+    .send = ble_air_send,
+    .disconnect = ble_air_disconnect,
+    .advertise = ble_air_advertise,
+    .forget_bond = ble_air_forget,
+    .now = now_s,
+    .save = store_save_air,
+    .log = log_line,
+};
+
 static const cgm_io_t io = {
     .send = ble_cgm_send,
     .disconnect = ble_cgm_disconnect,
@@ -79,6 +98,7 @@ static const cgm_io_t io = {
     .log = log_line,
     .utc_offset = utc_offset,
     .pump_insulin = pump_insulin,
+    .on_reading = on_reading,
 };
 
 #define LOCKED(stmt)                           \
@@ -90,9 +110,12 @@ static const cgm_io_t io = {
 
 static void tick_task(void *arg)
 {
-    for (;;) {
-        LOCKED(cgm_tick(&cgm));
-        vTaskDelay(pdMS_TO_TICKS(1000));
+    for (int i = 0;; i++) {
+        if (i % 10 == 0) {
+            LOCKED(cgm_tick(&cgm); air_tick(&air));
+        }
+        LOCKED(air_service(&air)); /* the Air's queued notifications, a few at a time */
+        vTaskDelay(pdMS_TO_TICKS(100));
     }
 }
 
@@ -107,11 +130,26 @@ void cgm_app_start(void)
         st.kind = CGM_OFF;
     }
     cgm_init(&cgm, &st, &io);
+    air_state_t as;
+    if (!store_load_air(&as)) {
+        air_state_fresh(&as, NULL, 0, (int64_t)time(NULL));
+    }
+    air_init(&air, &as, &air_io, st.kind == CGM_AIR);
+    uint8_t key[AIR_KEY_LEN];
+    if (store_load_air_key(key)) {
+        air_set_key(&air, key);
+        memset(key, 0, sizeof key);
+    }
+    air_set_signal_loss(&air, st.signal_loss);
     if (st.kind != CGM_OFF) {
         char name[16];
         cgm_name(&st, name);
-        ESP_LOGW(TAG, "simulating a Dexcom %s, %s: made-up readings, for test phones only", st.kind == CGM_G6 ? "G6" : "G7",
-                 name);
+        ESP_LOGW(TAG, "simulating a %s, %s: made-up readings, for test phones only",
+                 st.kind == CGM_G6 ? "Dexcom G6" : st.kind == CGM_G7 ? "Dexcom G7" : "CareSens Air", name);
+    }
+    if (st.kind == CGM_AIR) {
+        ESP_LOGW(TAG, "CareSens Air (simulated) PIN %06u; app key %s", (unsigned)air.st.pin,
+                 air.key_set ? "set" : "not set: the C0 01 key check is skipped");
     }
     xTaskCreatePinnedToCore(tick_task, "cgm", 4096, NULL, 4, NULL, tskNO_AFFINITY);
 }
@@ -146,7 +184,77 @@ size_t cgm_app_on_read(cgm_chr_t chr, uint8_t *out, size_t cap)
 size_t cgm_app_status_json(char *out, size_t cap)
 {
     size_t n;
-    LOCKED(n = cgm_status_json(&cgm, out, cap));
+    xSemaphoreTake(mu, portMAX_DELAY);
+    n = cgm_status_json(&cgm, out, cap);
+    if (n && cgm.st.kind == CGM_AIR && n + 8 < cap) {
+        /* {...} becomes {..., "air": {...}} */
+        n--;
+        int k = snprintf(out + n, cap - n, ",\"air\":");
+        size_t m = k > 0 ? air_status_json(&air, out + n + k, cap - n - k - 1) : 0;
+        if (m) {
+            n += (size_t)k + m;
+            out[n++] = '}';
+            out[n] = 0;
+        } else {
+            n = 0;
+        }
+    }
+    xSemaphoreGive(mu);
+    return n;
+}
+
+/* ---- the CareSens Air's radio half ----------------------------------------------------- */
+
+bool cgm_app_is_air(void)
+{
+    return cgm.st.kind == CGM_AIR;
+}
+
+bool air_app_on_connect(int slot, const air_peer_t *peer)
+{
+    bool ok;
+    LOCKED(ok = air_on_connect(&air, slot, peer));
+    return ok;
+}
+
+void air_app_on_disconnect(int slot)
+{
+    LOCKED(air_on_disconnect(&air, slot));
+}
+
+void air_app_on_mtu(int slot, uint16_t mtu)
+{
+    LOCKED(air_on_mtu(&air, slot, mtu));
+}
+
+void air_app_on_subscribe(int slot, air_chr_t chr, bool on)
+{
+    LOCKED(air_on_subscribe(&air, slot, chr, on));
+}
+
+bool air_app_may_pair(int slot, uint32_t *pin)
+{
+    bool ok;
+    LOCKED(ok = air_may_pair(&air, slot); *pin = air.st.pin);
+    return ok;
+}
+
+void air_app_on_encrypted(int slot, const air_peer_t *id, bool authenticated)
+{
+    LOCKED(air_on_encrypted(&air, slot, id, authenticated, false));
+}
+
+int air_app_on_write(int slot, air_chr_t chr, const uint8_t *p, size_t n)
+{
+    int rc;
+    LOCKED(rc = air_on_write(&air, slot, chr, p, n));
+    return rc;
+}
+
+size_t air_app_on_read(int slot, air_chr_t chr, uint8_t *out, size_t cap)
+{
+    size_t n;
+    LOCKED(n = air_on_read(&air, slot, chr, out, cap));
     return n;
 }
 
@@ -180,6 +288,37 @@ static bool json_number(const char *j, const char *key, long *out)
     return true;
 }
 
+static bool json_bool(const char *j, const char *key, bool dflt)
+{
+    long v;
+    return json_number(j, key, &v) ? v != 0 : dflt;
+}
+
+/* The app key: 32 characters as text (it is used by its bytes, as Juggluco
+ * does), or 64 hex digits. */
+static bool parse_key(const char *s, uint8_t key[AIR_KEY_LEN])
+{
+    size_t n = strlen(s);
+    if (n == AIR_KEY_LEN) {
+        memcpy(key, s, AIR_KEY_LEN);
+        return true;
+    }
+    if (n != 2 * AIR_KEY_LEN) {
+        return false;
+    }
+    for (int i = 0; i < AIR_KEY_LEN; i++) {
+        unsigned v;
+        char h[3] = {s[2 * i], s[2 * i + 1], 0};
+        char *end;
+        v = (unsigned)strtoul(h, &end, 16);
+        if (*end) {
+            return false;
+        }
+        key[i] = (uint8_t)v;
+    }
+    return true;
+}
+
 static bool json_str(const char *j, const char *key, char *out, size_t cap)
 {
     char pat[24];
@@ -203,8 +342,67 @@ static bool json_str(const char *j, const char *key, char *out, size_t cap)
     return *p == '"';
 }
 
-/* {"command": "cgmNew", "kind": 0|6|7, "id": "81AB7Q"}, "cgmGlucose" {glucose,
- * trend}, "cgmState" {state}, "cgmSignalLoss" {on}, "cgmSkipWarmup".
+/* The CareSens Air's panel commands ("air..."). NULL, or what was wrong. */
+static const char *air_command(const char *cmd, const char *body)
+{
+    long a, b;
+    if (strcmp(cmd, "airPin") == 0) {
+        if (!json_number(body, "pin", &a) || a < 1 || a > 999999) {
+            return "the PIN is 6 digits";
+        }
+        LOCKED(air_set_pin(&air, (uint32_t)a));
+    } else if (strcmp(cmd, "airRules") == 0) {
+        if (!json_number(body, "deviceChanges", &a) || a < 0 || a > 20) {
+            return "deviceChanges is 0 to 20";
+        }
+        if (!json_number(body, "maxConns", &b) || (b != 1 && b != 2)) {
+            return "maxConns is 1 or 2";
+        }
+        LOCKED(air_set_rules(&air, (uint8_t)a, json_bool(body, "refusePrevious", true),
+                             json_bool(body, "sameRepairCounts", false), (uint8_t)b));
+    } else if (strcmp(cmd, "airBehaviour") == 0) {
+        if (!json_number(body, "sw", &a) || a < 13 || a > 15) {
+            return "sw is 13, 14 or 15 (software 1.3 to 1.5)";
+        }
+        if (!json_number(body, "handshakeResult", &b) || b < 0 || b > 3) {
+            b = 0;
+        }
+        uint8_t accept = (json_bool(body, "acceptStart", true) ? AIR_ACCEPT_START : 0) |
+                         (json_bool(body, "acceptTime", true) ? AIR_ACCEPT_TIME : 0);
+        LOCKED(air_set_behaviour(&air, (uint8_t)a, accept, json_bool(body, "pushHeld", false), (uint8_t)b));
+    } else if (strcmp(cmd, "airSwitches") == 0) {
+        LOCKED(air_set_switches(&air, json_bool(body, "gap", false), json_bool(body, "crcError", false),
+                                json_bool(body, "ended", false)));
+    } else if (strcmp(cmd, "airKey") == 0) {
+        char text[2 * AIR_KEY_LEN + 2] = "";
+        uint8_t key[AIR_KEY_LEN];
+        json_str(body, "key", text, sizeof text);
+        if (!text[0]) {
+            store_save_air_key(NULL);
+            LOCKED(air_set_key(&air, NULL));
+            ESP_LOGW(TAG, "CareSens Air: app key cleared: the C0 01 key check is skipped");
+        } else if (!parse_key(text, key)) {
+            return "the key is 32 characters, or 64 hex digits";
+        } else {
+            store_save_air_key(key);
+            LOCKED(air_set_key(&air, key));
+            memset(key, 0, sizeof key);
+            ESP_LOGW(TAG, "CareSens Air: app key set (kept in NVS, never shown)");
+        }
+        memset(text, 0, sizeof text);
+    } else if (strcmp(cmd, "airForgetBond") == 0) {
+        LOCKED(air_forget_bond(&air, json_bool(body, "resetChanges", false)));
+    } else if (strcmp(cmd, "airReset") == 0) {
+        LOCKED(air_reset(&air));
+    } else {
+        return "unknown CGM command";
+    }
+    return NULL;
+}
+
+/* {"command": "cgmNew", "kind": 0|6|7|10, "id": "81AB7Q", "serial", "pin"},
+ * "cgmGlucose" {glucose, trend}, "cgmState" {state}, "cgmSignalLoss" {on},
+ * "cgmSkipWarmup", and the Air's "air..." commands.
  * Returns NULL, or what was wrong. */
 const char *cgm_app_command(const char *body)
 {
@@ -213,15 +411,37 @@ const char *cgm_app_command(const char *body)
     if (!json_str(body, "command", cmd, sizeof cmd)) {
         return "want {\"command\": ...}";
     }
+    if (strncmp(cmd, "air", 3) == 0) {
+        return air_command(cmd, body);
+    }
     if (strcmp(cmd, "cgmNew") == 0) {
-        if (!json_number(body, "kind", &a) || (a != CGM_OFF && a != CGM_G6 && a != CGM_G7)) {
-            return "kind is 0 (off), 6 (G6) or 7 (G7)";
+        if (!json_number(body, "kind", &a) || (a != CGM_OFF && a != CGM_G6 && a != CGM_G7 && a != CGM_AIR)) {
+            return "kind is 0 (off), 6 (G6), 7 (G7) or 10 (CareSens Air)";
         }
         json_str(body, "id", id, sizeof id);
         if (a == CGM_G6 && id[0] && !cgm_valid_g6_id(id)) {
             return "a G6 transmitter id is 6 capital letters and digits";
         }
-        LOCKED(cgm_new_sensor(&cgm, (cgm_kind_t)a, id[0] ? id : NULL));
+        if (a == CGM_AIR) {
+            char serial[AIR_SERIAL_LEN + 2] = "";
+            long pin = 0;
+            json_str(body, "serial", serial, sizeof serial);
+            json_number(body, "pin", &pin);
+            if (serial[0] && !air_valid_serial(serial)) {
+                return "a serial is 10 to 12 capital letters and digits (blank: a made-up ZZSIM one)";
+            }
+            if (pin < 0 || pin > 999999) {
+                return "the PIN is 6 digits (blank: random)";
+            }
+            xSemaphoreTake(mu, portMAX_DELAY);
+            air_new_sensor(&air, serial[0] ? serial : NULL, (uint32_t)pin);
+            size_t sn = strlen(air.st.serial);
+            cgm_new_sensor(&cgm, CGM_AIR, air.st.serial + sn - 4); /* the readings; hangs up a Dexcom link */
+            air_set_on(&air, true);
+            xSemaphoreGive(mu);
+            return NULL;
+        }
+        LOCKED(air_set_on(&air, false); cgm_new_sensor(&cgm, (cgm_kind_t)a, id[0] ? id : NULL));
     } else if (strcmp(cmd, "cgmGlucose") == 0) {
         if (!json_number(body, "glucose", &a) || a < 40 || a > 400) {
             return "glucose is 40 to 400 mg/dL";
@@ -242,7 +462,7 @@ const char *cgm_app_command(const char *body)
         if (!json_number(body, "on", &a)) {
             return "want {\"on\": true|false}";
         }
-        LOCKED(cgm_set_signal_loss(&cgm, a != 0));
+        LOCKED(cgm_set_signal_loss(&cgm, a != 0); air_set_signal_loss(&air, a != 0));
     } else if (strcmp(cmd, "cgmPattern") == 0) {
         long pattern, source = 0, isf = 0, icr = 0, basal = 0;
         if (!json_number(body, "pattern", &pattern) || (pattern != 0 && pattern != 1)) {
