@@ -60,6 +60,7 @@ static void a_disconnect(void *ctx, int conn)
 }
 static void a_advertise(void *ctx, bool on, const char *name, const uint8_t addr[6])
 {
+    adv_starts += on;
     af.advertising = on;
     snprintf(af.adv_name, sizeof af.adv_name, "%s", name);
 }
@@ -69,6 +70,8 @@ static void a_forget(void *ctx, const air_peer_t *p)
     af.forgot = *p;
 }
 static int64_t a_now(void *ctx) { return af.now; }
+static int adv_starts;
+static bool a_adv_active(void *ctx) { return af.advertising; } /* the fake radio's set */
 static void a_save(void *ctx, const air_state_t *st) { af.saves++; }
 
 static const air_io_t aio = {
@@ -78,6 +81,7 @@ static const air_io_t aio = {
     .forget_bond = a_forget,
     .now = a_now,
     .save = a_save,
+    .adv_active = a_adv_active,
 };
 
 static void clear(void) { af.n_sent = 0; }
@@ -314,6 +318,41 @@ static void test_bond_rules(void)
     air_forget_bond(&A, true);
     CHECK(!A.st.bonded && A.st.changes_used == 0);
     CHECK(pair(0, &WATCH) == AIR_BOND_FIRST);
+}
+
+/* Bench, 2026-12-05: a central's connection failed to establish (0x3E).
+ * The controller ended the advertising set, no connect event came, and the
+ * sim never advertised again. Now it does, after a short grace. */
+static void test_advertising_recovers(void)
+{
+    fresh();
+    air_tick(&A);
+    CHECK(af.advertising);
+    adv_starts = 0;
+    af.advertising = false; /* the set ended for a connection that never came up */
+    for (int i = 0; i < 3; i++) {
+        af.now++;
+        air_tick(&A);
+        CHECK(adv_starts == 0); /* a real connect event may still be on its way */
+    }
+    af.now++;
+    air_tick(&A);
+    CHECK(adv_starts == 1 && af.advertising);
+    /* A connection that does come up is not second-guessed. */
+    adv_starts = 0;
+    CHECK(connect_from(0, &PHONE));
+    for (int i = 0; i < 10; i++) {
+        af.now++;
+        air_tick(&A);
+    }
+    CHECK(adv_starts == 0 && !af.advertising);
+    /* Nor is signal loss: nothing is wanted on air. */
+    air_set_signal_loss(&A, true);
+    for (int i = 0; i < 10; i++) {
+        af.now++;
+        air_tick(&A);
+    }
+    CHECK(adv_starts == 0);
 }
 
 static void test_connections(void)
@@ -668,6 +707,7 @@ void test_air_all(void)
     test_identity();
     test_bond_rules();
     test_connections();
+    test_advertising_recovers();
     test_handshake();
     test_app_info();
     test_start_and_time();

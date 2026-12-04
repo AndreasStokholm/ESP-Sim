@@ -1087,9 +1087,19 @@ static int cgm_gap_event(struct ble_gap_event *event, void *arg)
         ESP_LOGI(TAG, "a device pairs with the CGM again: its old CGM bond forgotten");
         return BLE_GAP_REPEAT_PAIRING_RETRY;
     }
+    case BLE_GAP_EVENT_ADV_COMPLETE:
+        /* Reason 0: a central connected (its connect event comes after the
+         * remote-features read, if the link comes up at all). */
+        ESP_LOGI(TAG, "CGM advertising ended (reason %d, link %u)", event->adv_complete.reason,
+                 event->adv_complete.conn_handle);
+        break;
     case BLE_GAP_EVENT_DISCONNECT: {
         int slot = cgm_slot(event->disconnect.conn.conn_handle);
-        ESP_LOGI(TAG, "CGM link %d closed (reason 0x%x)", slot, event->disconnect.reason);
+        if (slot < 0) {
+            ESP_LOGW(TAG, "a CGM link that never came up closed (reason 0x%x)", event->disconnect.reason);
+        } else {
+            ESP_LOGI(TAG, "CGM link %d closed (reason 0x%x)", slot, event->disconnect.reason);
+        }
         if (slot >= 0) {
             cgm_conns[slot] = BLE_HS_CONN_HANDLE_NONE;
         }
@@ -1388,6 +1398,11 @@ void ble_air_advertise(void *ctx, bool on, const char *name, const uint8_t addr[
     memcpy(cgm_adv_addr, addr, 6);
     xSemaphoreGive(adv_mu);
     cgm_advertise_now();
+}
+
+bool ble_air_adv_active(void *ctx)
+{
+    return synced && ble_gap_ext_adv_active(CGM_INSTANCE);
 }
 
 /* The radio's keys for one central, in the CGM's half of the store only. */

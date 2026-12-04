@@ -147,6 +147,10 @@ typedef struct {
     int64_t (*now)(void *ctx);
     void (*save)(void *ctx, const air_state_t *st);
     void (*log)(void *ctx, const char *msg);
+    /* Whether the radio is really advertising (NULL: trust our own flag). A
+     * connection that never comes up ends the advertising set without a
+     * connect event; this is how the sim notices. */
+    bool (*adv_active)(void *ctx);
 } air_io_t;
 
 typedef struct {
@@ -176,6 +180,7 @@ typedef struct {
     bool advertising;
     uint16_t guard_count;
     char guard_last[80];
+    int64_t adv_lost_since; /* the radio stopped advertising without a connect event: since then */
     air_bond_t last_bond;
     int64_t last_bond_t;
 } air_t;

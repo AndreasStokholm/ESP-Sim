@@ -23,6 +23,7 @@
 #include "mbedtls/aes.h"
 
 #define BURST 6 /* notifications per air_service call */
+#define AIR_ADV_GRACE 3 /* seconds a stopped advertising set may wait for its connect event */
 
 static void put16(uint8_t *p, uint16_t v)
 {
@@ -325,6 +326,22 @@ void air_tick(air_t *a)
         advertise(a, false);
         return;
     }
+    /* A connection the controller started but that never came up (bench,
+     * 2026-12-05: 0x3E, the link failed to establish) ends the advertising
+     * set, and no connect event follows. Give a real connection a moment to
+     * arrive, then advertise again. */
+    if (a->advertising && a->io->adv_active && !a->io->adv_active(a->io->ctx)) {
+        int64_t now = a->io->now(a->io->ctx);
+        if (!a->adv_lost_since) {
+            a->adv_lost_since = now;
+        } else if (now - a->adv_lost_since >= AIR_ADV_GRACE) {
+            logf_(a, "advertising had stopped with no connection (one that never came up?): advertising again");
+            a->advertising = false;
+            a->adv_lost_since = 0;
+        }
+    } else {
+        a->adv_lost_since = 0;
+    }
     /* Advertise whenever there is room for a link: a sensor, not a window. */
     advertise(a, !a->signal_loss && n_used(a) < (a->st.max_conns ? a->st.max_conns : 1));
 }
@@ -449,6 +466,7 @@ bool air_on_connect(air_t *a, int conn, const air_peer_t *peer)
         return false;
     }
     a->advertising = false; /* a connection ends the advertising set */
+    a->adv_lost_since = 0;
     int max = a->st.max_conns ? a->st.max_conns : 1;
     if (n_used(a) >= max) {
         logf_(a, "a second central connected while one is in: refused (one connection at a time)");

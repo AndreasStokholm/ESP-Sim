@@ -87,6 +87,7 @@ static const air_io_t air_io = {
     .now = now_s,
     .save = store_save_air,
     .log = log_line,
+    .adv_active = ble_air_adv_active,
 };
 
 static const cgm_io_t io = {

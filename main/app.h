@@ -35,6 +35,7 @@ void ble_air_send(void *ctx, int slot, air_chr_t chr, const uint8_t *p, size_t n
 void ble_air_disconnect(void *ctx, int slot);
 void ble_air_advertise(void *ctx, bool on, const char *name, const uint8_t addr[6]);
 void ble_air_forget(void *ctx, const air_peer_t *peer);
+bool ble_air_adv_active(void *ctx); /* the CGM's advertising set is on air */
 
 /* ble.c: the Medtrum patch's radio half, the medtrum_io_t side. */
 bool ble_medtrum_next_event(void *ctx, medtrum_ev_t *ev, uint32_t timeout_ms);
