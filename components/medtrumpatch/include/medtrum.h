@@ -221,6 +221,11 @@ typedef enum {
     MEDTRUM_STATE_STOPPED = 128,
 } medtrum_state_t;
 
+/* The app's priming bar is the setup field over 240 (MedtrumKit's
+ * PatchPrimingViewModel divides primeProgress by 240), and the patch reports
+ * PRIMED when it gets there. */
+#define MEDTRUM_PRIME_FULL 240u
+
 /* The classifications PatchState computes (phase, isSuspended, isFault, ...). */
 bool medtrum_state_is_setup(uint8_t state);
 bool medtrum_state_is_running(uint8_t state);

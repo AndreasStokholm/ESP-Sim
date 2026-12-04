@@ -82,7 +82,7 @@
         <div><label for="fwIn">YpsoPump firmware</label><select id="fwIn">
           <option value="0">V05.02.03: encrypted, Control 1.4 (the validated pump)</option>
           <option value="1">V35.01.00: encrypted, study firmware (_alt characteristics)</option>
-          <option value="2">V65.00.06: OPN, clear text, Control 1.0</option>
+          <option value="2" selected>V65.00.06: OPN, clear text, Control 1.0 (rockit)</option>
           <option value="3">V03.00.00: OPN, clear text, Control 1.1</option>
           <option value="4">V02.00.00: baseline, no Control service</option>
         </select></div>
@@ -379,8 +379,14 @@
         toast('Failed — ' + e.message, true);
       }
     });
+    /* Which pump the board is. Asked until it answers: a page opened while the
+     * board restarts (after new firmware, say) otherwise showed no pump at all,
+     * as if none were chosen. */
+    let fwPicked = false;
+    $('fwIn').onchange = () => { fwPicked = true; };
     async function select(){
-      let s; try { s = await (await fetch('/settings/status')).json(); } catch(e){ return; }
+      let s; try { s = await (await fetch('/settings/status')).json(); }
+      catch(e){ setTimeout(select, 2000); return; }
       let p = 'pod-o5';
       if (s.pump === 1) p = 'ypso';
       else if (s.pump === 2) p = 'medtrum';
@@ -392,6 +398,12 @@
       }
       document.querySelectorAll('#pumpSel button').forEach(b => b.classList.toggle('active', b.dataset.pump === p));
       $('fwBox').hidden = p !== 'ypso';
+      /* The firmware the YpsoPump runs now, so that choosing YpsoPump again
+       * keeps it: the list started on V05, and re-choosing switched a V65
+       * pump (rockit's) to encrypted V05 without a word. */
+      if (p === 'ypso' && !fwPicked) {
+        try { const y = await (await fetch('/ypso')).json(); if (y.fw != null) $('fwIn').value = String(y.fw); } catch (e) {}
+      }
       $('podPanel').hidden = !(p === 'pod-dash' || p === 'pod-o5');
       $('ypsoPanel').hidden = p !== 'ypso';
       $('medtrumPanel').hidden = p !== 'medtrum';

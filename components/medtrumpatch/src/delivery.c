@@ -16,6 +16,11 @@
 #define BASAL_RESPONSE_LEN 11
 #define ACTIVATE_RESPONSE_LEN 19
 
+/* Priming is two minutes in the simulator: 240 units at two a second. Long
+ * enough to watch the app's bar move, and inside the five minutes an app waits
+ * for PRIMED (Rockit's PRIME_WAIT_MS). */
+#define PRIME_UNITS_PER_SECOND 2u
+
 static uint16_t rd_u16(const uint8_t *p)
 {
     return (uint16_t)(p[0] | (p[1] << 8));
@@ -417,6 +422,21 @@ void medtrum_patch_tick(medtrum_patch_t *p, int64_t now_ms)
         return;
     }
     p->delivery.patch_time += elapsed;
+
+    /* Priming: the setup field carries the progress and the patch reports
+     * PRIMED when it is done. An app waits for the PRIMED state, not for the
+     * number, so both have to happen here -- the state is what lets the app
+     * move on to putting the patch on. */
+    if (p->status.state == MEDTRUM_STATE_PRIMING) {
+        uint32_t progress = (uint32_t)p->status.prime_progress + elapsed * PRIME_UNITS_PER_SECOND;
+        if (progress >= MEDTRUM_PRIME_FULL) {
+            p->status.prime_progress = MEDTRUM_PRIME_FULL;
+            p->status.state = MEDTRUM_STATE_PRIMED;
+        } else {
+            p->status.prime_progress = (uint8_t)progress;
+        }
+        p->status.mask |= MEDTRUM_MASK_SETUP;
+    }
 
     bool halted = medtrum_state_is_delivery_halted(p->status.state);
 

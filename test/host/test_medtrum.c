@@ -698,6 +698,41 @@ static void check_payload(const medtrum_frag_t *frags, int n, uint8_t command, u
     }
 }
 
+static void test_priming(void)
+{
+    medtrum_patch_t p;
+    medtrum_patch_init(&p, (uint8_t[]){1, 2, 3, 4});
+    medtrum_frag_t resp[MEDTRUM_FRAGS_MAX];
+
+    medtrum_patch_set_state(&p, MEDTRUM_STATE_FILLED);
+    int n = medtrum_patch_handle(&p, MEDTRUM_CMD_PRIME, 0, NULL, 0, resp, MEDTRUM_FRAGS_MAX);
+    CHECK(n == 1);
+    CHECK(p.status.state == MEDTRUM_STATE_PRIMING);
+    CHECK(p.status.prime_progress == 0);
+
+    /* The first tick only records the clock. */
+    medtrum_patch_tick(&p, 1000000);
+    CHECK(p.status.state == MEDTRUM_STATE_PRIMING);
+    CHECK(p.status.prime_progress == 0);
+
+    /* Half of the two minutes: the app's bar is half way. */
+    medtrum_patch_tick(&p, 1060000);
+    CHECK(p.status.prime_progress == MEDTRUM_PRIME_FULL / 2);
+    CHECK(p.status.state == MEDTRUM_STATE_PRIMING);
+
+    /* The end: PRIMED is the state an app waits for to put the patch on, and
+     * the bar arrives at full with it. */
+    medtrum_patch_tick(&p, 1120000);
+    CHECK(p.status.prime_progress == MEDTRUM_PRIME_FULL);
+    CHECK(p.status.state == MEDTRUM_STATE_PRIMED);
+    CHECK(medtrum_state_completed_priming(p.status.state));
+
+    /* A primed patch does not move again. */
+    medtrum_patch_tick(&p, 1180000);
+    CHECK(p.status.state == MEDTRUM_STATE_PRIMED);
+    CHECK(p.status.prime_progress == MEDTRUM_PRIME_FULL);
+}
+
 static void test_lifecycle(void)
 {
     /* Expected response payloads, computed from the values below. */
@@ -1012,6 +1047,7 @@ int main(void)
     test_session();
     test_session_failures();
     test_lifecycle();
+    test_priming();
     test_fault_mapping();
     test_request_parser();
 
