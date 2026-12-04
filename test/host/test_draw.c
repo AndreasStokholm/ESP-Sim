@@ -118,8 +118,9 @@ static void test_two_ticks_no_double_count(void)
     CHECK(p.status.reservoir == 320);
 }
 
-/* A bolus larger than the reservoir empties it, clamps at 0, and stops: a
- * patch with nothing left reports empty rather than delivering air. */
+/* A bolus larger than the reservoir empties it, faults the patch with
+ * reservoirEmpty, and stops: a patch with nothing left reports empty rather
+ * than delivering air. */
 static void test_bolus_larger_than_reservoir(void)
 {
     medtrum_patch_t p;
@@ -134,15 +135,19 @@ static void test_bolus_larger_than_reservoir(void)
     CHECK(p.status.reservoir == 0);
     CHECK(p.delivery.bolus_active == false);
     CHECK(p.status.bolus_delivered == 20); /* only what was left */
+    CHECK(p.status.state == MEDTRUM_STATE_RESERVOIR_EMPTY);
+    CHECK(medtrum_state_is_delivery_halted(p.status.state));
 
-    /* Further ticks cannot go below zero or revive the bolus. */
+    /* Further ticks cannot go below zero or revive the faulted patch. */
     medtrum_patch_tick(&p, 1400000 + 3600000);
     CHECK(p.status.reservoir == 0);
     CHECK(p.status.bolus_delivered == 20);
     CHECK(p.delivery.bolus_active == false);
+    CHECK(p.status.state == MEDTRUM_STATE_RESERVOIR_EMPTY);
 }
 
-/* A bolus that exactly drains the reservoir is still a completed bolus. */
+/* A bolus that exactly drains the reservoir completes and faults: a patch that
+ * has pumped its last pulse reports reservoirEmpty. */
 static void test_exact_drain_completes(void)
 {
     medtrum_patch_t p;
@@ -158,6 +163,8 @@ static void test_exact_drain_completes(void)
     CHECK(p.status.bolus_delivered == 40);
     CHECK(p.status.bolus_completed);
     CHECK(p.delivery.bolus_active == false);
+    CHECK(p.status.state == MEDTRUM_STATE_RESERVOIR_EMPTY);
+    CHECK(medtrum_state_is_delivery_halted(p.status.state));
 }
 
 /* A tick with no bolus running changes nothing in the reservoir. */
@@ -176,6 +183,20 @@ static void test_unrelated_tick(void)
     CHECK(p.status.bolus_delivered == 0);
     CHECK(!p.status.bolus_completed);
     CHECK(!p.delivery.bolus_active);
+}
+
+/* The control panel setting the reservoir to 0 is not a draw and must not
+ * fault the patch on its own. */
+static void test_manual_zero_no_fault(void)
+{
+    medtrum_patch_t p;
+    medtrum_patch_init(&p, (uint8_t[]){1, 2, 3, 4});
+    medtrum_patch_set_state(&p, MEDTRUM_STATE_ACTIVE);
+    medtrum_patch_set_reservoir(&p, 0);
+
+    CHECK(p.status.reservoir == 0);
+    CHECK(p.status.state == MEDTRUM_STATE_ACTIVE);
+    CHECK(!medtrum_state_is_delivery_halted(p.status.state));
 }
 
 /* A scheduled basal of 1.0 U/h (20 pulses/h) draws one U in an hour: 20
@@ -271,8 +292,8 @@ static void test_no_basal_while_suspended(void)
     CHECK(p.status.basal_delivery == 20);
 }
 
-/* A basal that runs the reservoir dry clamps at 0, and a refill does not then
- * deliver the empty hours in one burst. */
+/* A basal that alone drains the reservoir faults the patch with
+ * reservoirEmpty, and a later refill does not revive it. */
 static void test_basal_empties_reservoir(void)
 {
     medtrum_patch_t p;
@@ -285,14 +306,17 @@ static void test_basal_empties_reservoir(void)
     tick_to(&p, 1000000, 4600000, 300000); /* an hour at 1 U/h */
     CHECK(p.delivery.patch_time == 3600);
     CHECK(p.status.reservoir == 0);
-    CHECK(p.status.basal_delivery == 0); /* no backlog kept while empty */
+    CHECK(p.status.state == MEDTRUM_STATE_RESERVOIR_EMPTY);
+    CHECK(medtrum_state_is_delivery_halted(p.status.state));
 
-    /* The panel refills; the next hour draws its own 20 pulses only. */
+    /* The panel refills, but a faulted patch stays halted: no later tick
+     * draws. */
     medtrum_patch_set_reservoir(&p, 100);
     tick_to(&p, 4600000, 8200000, 60000);
     CHECK(p.delivery.patch_time == 7200);
-    CHECK(p.status.basal_delivery == 20);
-    CHECK(p.status.reservoir == 80);
+    CHECK(p.status.reservoir == 100);
+    CHECK(p.status.basal_delivery == 0);
+    CHECK(p.status.state == MEDTRUM_STATE_RESERVOIR_EMPTY);
 }
 
 /* Coming back from a halted state by any path — RESUME_PUMP, CLEAR_ALARM from
@@ -418,6 +442,7 @@ int main(void)
     test_bolus_larger_than_reservoir();
     test_exact_drain_completes();
     test_unrelated_tick();
+    test_manual_zero_no_fault();
     test_scheduled_basal_hour();
     test_temp_basal_rate();
     test_no_basal_while_suspended();

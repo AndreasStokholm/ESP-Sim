@@ -355,10 +355,17 @@ static void draw_basal_span(medtrum_patch_t *p, uint32_t from, uint32_t to, uint
     bool clamped = false;
     if (pulses > drawn) {
         uint32_t increment = (uint32_t)(pulses - drawn);
+        if (increment >= p->status.reservoir) {
+            /* The span takes the reservoir to empty, or wants more than is
+             * left: a real patch reports reservoirEmpty (98) rather than
+             * pumping air. That state is delivery-halted, so the next tick
+             * draws no basal. */
+            p->status.state = MEDTRUM_STATE_RESERVOIR_EMPTY;
+            clamped = true;
+        }
         if (increment > p->status.reservoir) {
             /* Only what is left in the reservoir can be delivered. */
             increment = p->status.reservoir;
-            clamped = true;
         }
         p->status.reservoir = (uint16_t)(p->status.reservoir - increment);
         drawn += increment;
@@ -414,7 +421,7 @@ void medtrum_patch_tick(medtrum_patch_t *p, int64_t now_ms)
     /* A bolus runs at 1.5 U/min: 0.5 pulses a second, one pulse every two.
      * The reservoir is charged the INCREMENT since the last tick, never the
      * running total, so a repeated tick cannot deliver the same pulse twice. */
-    if (p->delivery.bolus_active) {
+    if (p->delivery.bolus_active && !medtrum_state_is_delivery_halted(p->status.state)) {
         uint32_t pulses = (p->delivery.patch_time - p->delivery.bolus_start) / 2;
         if (pulses >= p->delivery.bolus_total) {
             pulses = p->delivery.bolus_total;
@@ -425,17 +432,19 @@ void medtrum_patch_tick(medtrum_patch_t *p, int64_t now_ms)
         uint16_t increment = delivered > p->status.bolus_delivered
                                  ? (uint16_t)(delivered - p->status.bolus_delivered)
                                  : 0;
+        if (increment > 0 && increment >= p->status.reservoir) {
+            /* The draw takes the reservoir to empty, or wants more than is
+             * left: a real patch reports reservoirEmpty (98) rather than
+             * pumping air, so the bolus stops here, short of its total. */
+            p->status.state = MEDTRUM_STATE_RESERVOIR_EMPTY;
+            p->delivery.bolus_active = false;
+        }
         if (increment > p->status.reservoir) {
             /* Only what is left in the reservoir can be delivered. */
             increment = p->status.reservoir;
         }
         p->status.reservoir = (uint16_t)(p->status.reservoir - increment);
         p->status.bolus_delivered = (uint16_t)(p->status.bolus_delivered + increment);
-        if (p->status.reservoir == 0 && p->delivery.bolus_active) {
-            /* A real patch reports an empty reservoir rather than pumping
-             * air, so the bolus stops here, short of its total. */
-            p->delivery.bolus_active = false;
-        }
     }
 
     /* Basal draws too, in the same pump-time step: at the temp rate while a
