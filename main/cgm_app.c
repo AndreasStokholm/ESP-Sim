@@ -419,6 +419,8 @@ const char *cgm_app_command(const char *body)
         if (!json_number(body, "kind", &a) || (a != CGM_OFF && a != CGM_G6 && a != CGM_G7 && a != CGM_AIR)) {
             return "kind is 0 (off), 6 (G6), 7 (G7) or 10 (CareSens Air)";
         }
+        uint8_t old = cgm.st.kind;
+        const char *old_name = old == CGM_G6 ? "G6" : old == CGM_G7 ? "G7" : old == CGM_AIR ? "CareSens Air" : "CGM (none)";
         json_str(body, "id", id, sizeof id);
         if (a == CGM_G6 && id[0] && !cgm_valid_g6_id(id)) {
             return "a G6 transmitter id is 6 capital letters and digits";
@@ -440,9 +442,11 @@ const char *cgm_app_command(const char *body)
             cgm_new_sensor(&cgm, CGM_AIR, air.st.serial + sn - 4); /* the readings; hangs up a Dexcom link */
             air_set_on(&air, true);
             xSemaphoreGive(mu);
+            ble_forget_half(true, old_name); /* a new sensor: the CGM's bonds go, the pump's stay */
             return NULL;
         }
         LOCKED(air_set_on(&air, false); cgm_new_sensor(&cgm, (cgm_kind_t)a, id[0] ? id : NULL));
+        ble_forget_half(true, old_name);
     } else if (strcmp(cmd, "cgmGlucose") == 0) {
         if (!json_number(body, "glucose", &a) || a < 40 || a > 400) {
             return "glucose is 40 to 400 mg/dL";

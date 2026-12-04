@@ -336,6 +336,11 @@ esp_err_t panel_post_ypso(httpd_req_t *req)
                 dash_pod_panel_command(the_pod, cmd, strlen(cmd));
             }
         }
+        if (pump != boot_pump) {
+            /* Another kind of pump: the old one's bonds go, the CGM's stay. */
+            static const char *const names[] = {"Omnipod pod", "YpsoPump", "Medtrum base"};
+            ble_forget_half(false, boot_pump <= PUMP_MEDTRUM ? names[boot_pump] : "pump");
+        }
         store_save_pump((uint8_t)pump);
         httpd_resp_sendstr(req, "{\"restarting\":true}");
         panel_restart_soon();

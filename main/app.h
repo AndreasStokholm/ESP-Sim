@@ -19,6 +19,9 @@
 void ble_start(uint8_t pump, uint8_t ypso_fw, const char *ypso_name);
 int32_t ble_passkey(void);    /* the pairing passkey waiting to be typed on the phone, -1 if none */
 void ble_forget_bonds(void);
+/* A device swap: forget every bond of the CGM's half (cgm) or the pump's,
+ * keep the other's; logs "bonds forgotten for the old <device>: N". */
+size_t ble_forget_half(bool cgm, const char *old_device);
 /* The dash_io_t radio half: events from the phone, notifications to it. */
 bool ble_next_event(void *ctx, dash_ev_t *ev, uint32_t timeout_ms);
 void ble_notify_cmd(void *ctx, const uint8_t *p, size_t n);

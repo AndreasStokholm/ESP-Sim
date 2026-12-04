@@ -215,6 +215,7 @@ so they build with plain `cc`.
 | Core, CGM, YpsoPump (default) | `make -C test/host` | The pod core, the CGM (G6, G7, CareSens Air) and YpsoPump state machines |
 | Medtrum | `make -C test/host medtrum` | The Medtrum patch, delivery draw and serial helpers |
 | Captive portal | `make -C test/host portal` | The portal decision matrix: Apple/Android/Windows probes, `/fwlink`, root and cookie, `/setup`, methods, NULL inputs |
+| Bonds | `make -C test/host bonds` | Which bonds a pump or CGM swap forgets: one half only, each device once, the mark taken off |
 | DNS | `make -C test/host dns` | The DNS answer builder: compression pointer, trailing dot, non-A, truncated query, echoed id |
 
 ## Omnipod 5

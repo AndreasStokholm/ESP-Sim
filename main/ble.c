@@ -29,6 +29,7 @@
 #include "nimble/nimble_port_freertos.h"
 #include "services/gatt/ble_svc_gatt.h"
 
+#include "bond_half.h"
 #include "dash_internal.h"
 #include "ypso.h"
 
@@ -735,7 +736,7 @@ static void security_air(void)
  * type byte: the store holds both, and each link finds its own. Which device
  * a lookup is for: the link to that remote device that is not yet encrypted
  * (pairing and reconnecting both happen there), else the only link to it. */
-#define CGM_NS 0x10
+#define CGM_NS BOND_CGM_NS
 static int store_ns_force = -1; /* -1: from the links; 0: the pump's; 1: the CGM's */
 
 static bool conn_peer(uint16_t conn, const ble_addr_t *a, bool *encrypted)
@@ -1299,6 +1300,43 @@ void ble_forget_bonds(void)
     }
     store_ns_force = -1;
     store_save_ypso_peers(NULL, 0);
+}
+
+/* Every bond in one half of the store: the CGM's (cgm) or the pump's. The
+ * other half is kept. For a swapped device; logs one line, returns how many. */
+size_t ble_forget_half(bool cgm, const char *old_device)
+{
+    bond_addr_t all[2 * MYNEWT_VAL(BLE_STORE_MAX_BONDS)], pick[2 * MYNEWT_VAL(BLE_STORE_MAX_BONDS)];
+    size_t n = 0;
+    const int types[] = {BLE_STORE_OBJ_TYPE_OUR_SEC, BLE_STORE_OBJ_TYPE_PEER_SEC};
+    for (int t = 0; t < 2; t++) {
+        for (int idx = 0; n < sizeof all / sizeof all[0]; idx++) {
+            union ble_store_key k = {0};
+            k.sec.peer_addr = *BLE_ADDR_ANY;
+            k.sec.idx = idx;
+            union ble_store_value v;
+            /* The plain store, not split_read: the CGM's mark must show. */
+            if (ble_store_config_read(types[t], &k, &v) != 0) {
+                break;
+            }
+            all[n].type = v.sec.peer_addr.type;
+            memcpy(all[n].val, v.sec.peer_addr.val, 6);
+            n++;
+        }
+    }
+    size_t m = bond_half_pick(all, n, cgm, pick, sizeof pick / sizeof pick[0]);
+    store_ns_force = cgm ? 1 : 0;
+    for (size_t i = 0; i < m; i++) {
+        ble_addr_t a = {.type = pick[i].type};
+        memcpy(a.val, pick[i].val, 6);
+        ble_store_util_delete_peer(&a);
+    }
+    store_ns_force = -1;
+    if (!cgm) {
+        store_save_ypso_peers(NULL, 0);
+    }
+    ESP_LOGW(TAG, "bonds forgotten for the old %s: %u", old_device, (unsigned)m);
+    return m;
 }
 
 bool ble_connected(void)
