@@ -39,6 +39,7 @@ typedef struct {
 } afake_t;
 
 static afake_t af;
+static int adv_starts; /* times the sim turned advertising on */
 
 static void a_send(void *ctx, int conn, air_chr_t chr, const uint8_t *p, size_t n)
 {
@@ -70,7 +71,6 @@ static void a_forget(void *ctx, const air_peer_t *p)
     af.forgot = *p;
 }
 static int64_t a_now(void *ctx) { return af.now; }
-static int adv_starts;
 static bool a_adv_active(void *ctx) { return af.advertising; } /* the fake radio's set */
 static void a_save(void *ctx, const air_state_t *st) { af.saves++; }
 
