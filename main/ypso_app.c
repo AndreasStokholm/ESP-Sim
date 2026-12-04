@@ -102,16 +102,8 @@ void ypso_app_start(void)
         store_save_ypso(NULL, &st);
         ESP_LOGI(TAG, "a new YpsoPump");
     }
-    /* A real pump's Bluetooth address is EC:2A:F0 and three bytes of
-     * serial - 10000000, so its serial is never above 26777215; rockit works
-     * the address out that way and refuses a pump it cannot. Bring a made-up
-     * serial outside that range inside it. */
-    if (st.serial < 10000000 || st.serial - 10000000 > 0xFFFFFF) {
-        uint32_t was = st.serial;
-        st.serial = 10000000 + st.serial % 0x1000000;
-        store_save_ypso(NULL, &st);
-        ESP_LOGW(TAG, "serial %08u has no real pump's address: now %08u", (unsigned)was, (unsigned)st.serial);
-    }
+    /* A saved pump keeps its serial, whatever it is: the phone knows the
+     * pump by it. Only a new pump gets one (ypso_state_fresh). */
     ypso_init(&pump, &st, &io);
     store_save_ypso(NULL, &pump.st); /* keeps a server key made for an older save */
     ypso_set_open(&pump, store_load_ypso_open());

@@ -639,8 +639,20 @@ static void test_ypso_cartridge(void)
 }
 
 /* RFC 7693 and RFC 9106 test vectors. */
+/* A new pump's serial is one a real pump could have: its Bluetooth address is
+ * EC:2A:F0 and three bytes of serial - 10000000. */
+static void test_ypso_serial(void)
+{
+    for (int i = 0; i < 200; i++) {
+        static ypso_state_t st;
+        ypso_state_fresh(&st, YPSO_FW_V65);
+        CHECK(st.serial >= 10000000 && st.serial - 10000000 <= 0xFFFFFF);
+    }
+}
+
 void test_ypso_all(void)
 {
+    test_ypso_serial();
     test_ypso_vectors();
     test_ypso_encrypted();
     test_ypso_clear();

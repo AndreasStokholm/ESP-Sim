@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "app.h"
@@ -189,11 +190,32 @@ void store_save_ypso_open(bool open)
 bool store_load_ypso(ypso_state_t *st)
 {
     /* A state saved before the key exchange was simulated is shorter: the
-     * fields after it start at zero (ypso_init fills them in). */
+     * fields after it start at zero (ypso_init fills them in). One saved by a
+     * newer firmware is longer: the fields this one knows are read and the
+     * rest left, so going back a version keeps the pump (and its serial)
+     * rather than making a new one. */
     memset(st, 0, sizeof *st);
-    size_t len = sizeof *st;
-    return nvs_get_blob(nvs, "ypso", st, &len) == ESP_OK && len >= offsetof(ypso_state_t, server_priv) &&
-           len <= sizeof *st && st->version == YPSO_STATE_VERSION && st->fw < YPSO_FW_COUNT;
+    size_t len = 0;
+    if (nvs_get_blob(nvs, "ypso", NULL, &len) != ESP_OK || len < offsetof(ypso_state_t, server_priv)) {
+        return false;
+    }
+    if (len > sizeof *st) {
+        uint8_t *all = malloc(len);
+        if (!all) {
+            return false;
+        }
+        bool ok = nvs_get_blob(nvs, "ypso", all, &len) == ESP_OK;
+        if (ok) {
+            memcpy(st, all, sizeof *st);
+        }
+        free(all);
+        if (!ok) {
+            return false;
+        }
+    } else if (nvs_get_blob(nvs, "ypso", st, &len) != ESP_OK) {
+        return false;
+    }
+    return st->version == YPSO_STATE_VERSION && st->fw < YPSO_FW_COUNT;
 }
 
 void store_save_ypso(void *ctx, const ypso_state_t *st)

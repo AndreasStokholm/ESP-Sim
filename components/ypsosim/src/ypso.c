@@ -535,7 +535,10 @@ void ypso_state_fresh(ypso_state_t *st, ypso_fw_t fw)
     st->fw = (uint8_t)(fw < YPSO_FW_COUNT ? fw : YPSO_FW_V05);
     uint8_t r[4];
     dash_random(r, sizeof r);
-    st->serial = 10000000 + get32(r) % 90000000; /* 8 digits, like a real one; made up */
+    /* Made up, but one a real pump could have: its Bluetooth address is
+     * EC:2A:F0 and three bytes of serial - 10000000, so 10000000 to 26777215
+     * (rockit works the address out that way and refuses a pump it cannot). */
+    st->serial = 10000000 + get32(r) % 0x1000000;
     dash_random(st->key, sizeof st->key);
     dash_random(st->password, sizeof st->password);
     dash_random(r, sizeof r);
