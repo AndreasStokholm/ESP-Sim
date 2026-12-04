@@ -1174,7 +1174,7 @@ static void on_sync(void)
     ble_hs_id_infer_auto(0, &own_addr_type);
     uint8_t addr[6] = {0};
     ble_hs_id_copy_addr(own_addr_type, addr, NULL);
-    ESP_LOGI(TAG, "pod's Bluetooth address %02X:%02X:%02X:%02X:%02X:%02X", addr[5], addr[4], addr[3], addr[2],
+    ESP_LOGI(TAG, "Bluetooth address %02X:%02X:%02X:%02X:%02X:%02X", addr[5], addr[4], addr[3], addr[2],
              addr[1], addr[0]);
     synced = true;
     if (medtrum_mode) {

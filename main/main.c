@@ -15,6 +15,7 @@
 #include "app.h"
 #include "esp_event.h"
 #include "esp_log.h"
+#include "esp_mac.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -158,6 +159,16 @@ void app_main(void)
         ypso_app_start();
         char name[24];
         ypso_name(ypso_app_state(), name);
+        /* Bluetooth from the address a real pump with this serial has, as an
+         * app works it out (rockit binds a pump by it). Set before the
+         * controller starts, which reads it then. */
+        uint8_t mac[6];
+        if (ypso_ble_address(ypso_app_state()->serial, mac)) {
+            ESP_ERROR_CHECK(esp_iface_mac_addr_set(mac, ESP_MAC_BT));
+        } else {
+            ESP_LOGW(TAG, "serial %08u has no real pump's address: Bluetooth stays on the board's own",
+                     (unsigned)ypso_app_state()->serial);
+        }
         ble_start(PUMP_YPSO, ypso_app_state()->fw, name);
     } else {
         ble_start(pump, 0, NULL); /* the pod, or the Medtrum base */

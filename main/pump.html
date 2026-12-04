@@ -88,6 +88,9 @@
         </select></div>
         <div style="flex:0"><label style="display:flex;gap:8px;align-items:center;margin:12px 0 0;font-size:14px;color:var(--fg)"><input type="checkbox" id="fwFresh"> as a new YpsoPump (new key, serial and history)</label></div>
       </div>
+      <div class="actions" style="margin-top:12px">
+        <button type="button" class="primary" id="fwApply">Restart as this YpsoPump</button>
+      </div>
     </div>
     <div class="muted" style="margin-top:10px">One pump at a time; the board restarts to switch. Switching between DASH and Omnipod 5 forgets the pod. Changing only the YpsoPump firmware keeps the same pump (key, serial, history) unless "as a new YpsoPump" is ticked. Off is not simulated: the board always runs one of these pumps.</div>
   </div>
@@ -365,6 +368,12 @@
       'pod-dash': {command:'pumpSelect', pump:0, podType:0},
       'pod-o5': {command:'pumpSelect', pump:0, podType:1},
       'medtrum': {command:'pumpSelect', pump:2}
+    };
+    /* The firmware and "as a new YpsoPump" take effect here, or on the YpsoPump
+     * button above. A new pump asks for a second tap: it forgets the old one. */
+    $('fwApply').onclick = async () => {
+      if ($('fwFresh').checked && !sure('Make a new YpsoPump? The phone must forget the old one and pair again.', t => toast(t))) return;
+      $('pumpSel').querySelector('[data-pump="ypso"]').onclick();
     };
     document.querySelectorAll('#pumpSel button').forEach(b => b.onclick = async () => {
       const p = b.dataset.pump;

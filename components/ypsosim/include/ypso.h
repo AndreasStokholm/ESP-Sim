@@ -272,6 +272,10 @@ void ypso_reboot(ypso_t *y);   /* the pump restarts: its reboot counter goes up 
 size_t ypso_status_json(ypso_t *y, char *out, size_t cap);
 /* The advertised name: "YpsoPump_<serial>". */
 void ypso_name(const ypso_state_t *st, char out[24]);
+/* A real YpsoPump's Bluetooth address: Ypsomed's EC:2A:F0, then the low three
+ * bytes of serial - 10000000, most significant first (what an app works out
+ * from the serial). False if the serial has none (outside 10000000-26777215). */
+bool ypso_ble_address(uint32_t serial, uint8_t out[6]);
 /* The pump's X25519 public key (the second half of its NewPublicKey offer). */
 void ypso_pump_public(const ypso_state_t *st, uint8_t out[32]);
 

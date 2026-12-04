@@ -647,7 +647,16 @@ static void test_ypso_serial(void)
         static ypso_state_t st;
         ypso_state_fresh(&st, YPSO_FW_V65);
         CHECK(st.serial >= 10000000 && st.serial - 10000000 <= 0xFFFFFF);
+        uint8_t mac[6];
+        CHECK(ypso_ble_address(st.serial, mac) && mac[0] == 0xEC && mac[1] == 0x2A && mac[2] == 0xF0);
     }
+    /* rockit's own examples (auth.rs): 10054321 -> EC:2A:F0:00:D4:31, 10155555 -> EC:2A:F0:02:5F:A3;
+     * and this board's pump, 21684948 -> EC:2A:F0:B2:4C:54. */
+    uint8_t m[6];
+    CHECK(ypso_ble_address(10054321, m) && m[3] == 0x00 && m[4] == 0xD4 && m[5] == 0x31);
+    CHECK(ypso_ble_address(10155555, m) && m[3] == 0x02 && m[4] == 0x5F && m[5] == 0xA3);
+    CHECK(ypso_ble_address(21684948, m) && m[3] == 0xB2 && m[4] == 0x4C && m[5] == 0x54);
+    CHECK(!ypso_ble_address(33668575, m) && !ypso_ble_address(9999999, m));
 }
 
 void test_ypso_all(void)

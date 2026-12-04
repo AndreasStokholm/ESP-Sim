@@ -1497,6 +1497,21 @@ void ypso_name(const ypso_state_t *st, char out[24])
     snprintf(out, 24, "YpsoPump_%08u", (unsigned)st->serial);
 }
 
+bool ypso_ble_address(uint32_t serial, uint8_t out[6])
+{
+    if (serial < 10000000 || serial - 10000000 > 0xFFFFFF) {
+        return false;
+    }
+    uint32_t low = serial - 10000000;
+    out[0] = 0xEC;
+    out[1] = 0x2A;
+    out[2] = 0xF0;
+    out[3] = (uint8_t)(low >> 16);
+    out[4] = (uint8_t)(low >> 8);
+    out[5] = (uint8_t)low;
+    return true;
+}
+
 size_t ypso_status_json(ypso_t *y, char *out, size_t cap)
 {
     const ypso_state_t *st = &y->st;
