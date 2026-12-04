@@ -17,6 +17,8 @@
 
 #include "app.h"
 #include "esp_log.h"
+#include "esp_mac.h"
+#include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
@@ -1207,8 +1209,40 @@ static void host_task(void *arg)
     nimble_port_freertos_deinit();
 }
 
+/* NimBLE keeps one local IRK, under the board's identity address. When that
+ * address changes (a YpsoPump's address, bb01d2b), the old entry no longer
+ * matches and fills the only slot: every boot made a new IRK it could not
+ * save ("write_local_irk rc=27", "Failed to persist local IRK"). Drop a
+ * stale entry before the host starts, so the new one is kept. */
+static void drop_stale_local_irk(void)
+{
+    uint8_t mac[6];
+    if (esp_read_mac(mac, ESP_MAC_BT) != ESP_OK) {
+        return;
+    }
+    nvs_handle_t h;
+    if (nvs_open("nimble_bond", NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    struct ble_store_value_local_irk v;
+    size_t len = sizeof v;
+    if (nvs_get_blob(h, "local_irk_1", &v, &len) == ESP_OK && len == sizeof v) {
+        bool same = true;
+        for (int i = 0; i < 6; i++) {
+            same = same && v.addr.val[i] == mac[5 - i]; /* NimBLE keeps addresses little-endian */
+        }
+        if (!same) {
+            nvs_erase_key(h, "local_irk_1");
+            nvs_commit(h);
+            ESP_LOGI(TAG, "the stored local IRK was for another Bluetooth address: dropped");
+        }
+    }
+    nvs_close(h);
+}
+
 void ble_start(uint8_t pump_mode, uint8_t fw, const char *ypso_name)
 {
+    drop_stale_local_irk();
     events = xQueueCreate(64, sizeof(dash_ev_t));
     medtrum_events = xQueueCreate(16, sizeof(medtrum_ev_t));
     adv_mu = xSemaphoreCreateMutex();
