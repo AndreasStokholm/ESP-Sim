@@ -186,7 +186,8 @@ static void test_unrelated_tick(void)
 }
 
 /* The control panel setting the reservoir to 0 is not a draw and must not
- * fault the patch on its own. */
+ * fault the patch on its own: a tick on the manually-emptied reservoir, with
+ * the default zero basal rate, still draws nothing and stays active. */
 static void test_manual_zero_no_fault(void)
 {
     medtrum_patch_t p;
@@ -195,6 +196,11 @@ static void test_manual_zero_no_fault(void)
     medtrum_patch_set_reservoir(&p, 0);
 
     CHECK(p.status.reservoir == 0);
+    CHECK(p.status.state == MEDTRUM_STATE_ACTIVE);
+    CHECK(!medtrum_state_is_delivery_halted(p.status.state));
+
+    medtrum_patch_tick(&p, 1000000); /* records the clock */
+    medtrum_patch_tick(&p, 1060000); /* +60 s at the default zero rate */
     CHECK(p.status.state == MEDTRUM_STATE_ACTIVE);
     CHECK(!medtrum_state_is_delivery_halted(p.status.state));
 }
@@ -316,6 +322,66 @@ static void test_basal_empties_reservoir(void)
     CHECK(p.delivery.patch_time == 7200);
     CHECK(p.status.reservoir == 100);
     CHECK(p.status.basal_delivery == 0);
+    CHECK(p.status.state == MEDTRUM_STATE_RESERVOIR_EMPTY);
+}
+
+/* A bolus pauses while the patch is halted and resumes without a jump: the
+ * suspended span is neither delivered nor accumulated. */
+static void test_bolus_pauses_while_suspended(void)
+{
+    medtrum_patch_t p;
+    medtrum_patch_init(&p, (uint8_t[]){1, 2, 3, 4});
+    medtrum_patch_set_state(&p, MEDTRUM_STATE_ACTIVE);
+    medtrum_patch_set_reservoir(&p, 400);
+    set_bolus(&p, 100);
+
+    medtrum_patch_tick(&p, 1000000); /* records the clock */
+    medtrum_patch_tick(&p, 1020000); /* +20 s: 10 pulses */
+    CHECK(p.status.bolus_delivered == 10);
+
+    medtrum_patch_set_state(&p, MEDTRUM_STATE_SUSPENDED);
+    tick_to(&p, 1020000, 1060000, 10000); /* 40 s suspended */
+    CHECK(p.delivery.patch_time == 60);
+    CHECK(p.status.bolus_delivered == 10); /* paused, not accumulated */
+    CHECK(p.delivery.bolus_active);
+
+    medtrum_patch_set_state(&p, MEDTRUM_STATE_ACTIVE);
+    medtrum_patch_tick(&p, 1062000); /* +2 s: re-anchored, no catch-up */
+    CHECK(p.status.bolus_delivered == 10);
+    CHECK(p.delivery.bolus_active);
+
+    tick_to(&p, 1062000, 1260000, 10000); /* on to the 100th pulse */
+    CHECK(p.status.bolus_delivered == 100);
+    CHECK(p.status.bolus_completed);
+    CHECK(!p.delivery.bolus_active);
+}
+
+/* A bolus that was running when a basal draw faulted the patch stays put when
+ * the reservoir is refilled without clearing 98. */
+static void test_bolus_stays_put_after_fault(void)
+{
+    medtrum_patch_t p;
+    medtrum_patch_init(&p, (uint8_t[]){1, 2, 3, 4});
+    medtrum_patch_set_state(&p, MEDTRUM_STATE_ACTIVE);
+    medtrum_patch_set_reservoir(&p, 7);
+    set_scheduled_basal(&p, 3600); /* 1 pulse/s: drains in seven seconds */
+    set_bolus(&p, 1000);
+
+    medtrum_patch_tick(&p, 1000000); /* records the clock */
+    for (int i = 1; i <= 5; i++) {
+        medtrum_patch_tick(&p, 1000000 + i * 1000);
+    }
+    CHECK(p.status.state == MEDTRUM_STATE_RESERVOIR_EMPTY); /* basal ran dry */
+    CHECK(p.status.reservoir == 0);
+    CHECK(p.status.bolus_delivered == 2);
+    CHECK(p.delivery.bolus_active);
+
+    /* A refill without clearing 98 must not move the bolus. */
+    medtrum_patch_set_reservoir(&p, 100);
+    medtrum_patch_tick(&p, 1007000);
+    medtrum_patch_tick(&p, 1008000);
+    CHECK(p.status.bolus_delivered == 2);
+    CHECK(p.delivery.bolus_active);
     CHECK(p.status.state == MEDTRUM_STATE_RESERVOIR_EMPTY);
 }
 
@@ -447,6 +513,8 @@ int main(void)
     test_temp_basal_rate();
     test_no_basal_while_suspended();
     test_basal_empties_reservoir();
+    test_bolus_pauses_while_suspended();
+    test_bolus_stays_put_after_fault();
     test_resume_no_catch_up();
     test_temp_end_in_one_tick();
 

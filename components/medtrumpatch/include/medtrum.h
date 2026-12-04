@@ -396,8 +396,9 @@ int medtrum_patch_command(medtrum_patch_t *p, uint8_t command, uint8_t sequence,
  * into MEDTRUM_STATE_RESERVOIR_EMPTY (98), which is delivery-halted: the bolus
  * stops short of its total and no later tick draws again. A manual set of 0
  * (medtrum_patch_set_reservoir) is not a draw and does not fault on its own. A
- * halted patch (suspended or stopped) draws no basal, and the first tick after
- * it resumes starts a fresh basal segment rather than charging the whole halt. */
+ * halted patch (suspended or stopped) draws no basal or bolus, and the first
+ * tick after it resumes starts a fresh basal segment and re-anchors a paused
+ * bolus rather than charging the whole halt. */
 void medtrum_patch_tick(medtrum_patch_t *p, int64_t now_ms);
 
 /* Direct setters, for the control panel and for tests. */
