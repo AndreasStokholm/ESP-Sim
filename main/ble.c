@@ -1,8 +1,9 @@
 /*
  * Bluetooth on NimBLE. One board, two devices: the pump (an Omnipod pod, or
  * a YpsoPump), from the chip's public address, and (when one is switched on)
- * a Dexcom CGM, from a random static address of its own. Each is a separate advertising set, so the phone
- * sees two peripherals and can be connected to both at once.
+ * a CGM (a Dexcom G6 or G7, or a CareSens Air), from a random static address of its own. Each is a
+ * separate advertising set, so the phone sees two peripherals and can be connected to both at once.
+ * The Air can take a second central (a panel setting): its links are CGM slots 0 and 1.
  *
  * They share one GATT database (NimBLE has one per host), so each device's
  * services are visible on the other's connection too: the apps pick their
@@ -73,6 +74,24 @@ static const ble_uuid128_t dex_chr_uuid[CGM_CHR_COUNT] = {
 };
 static const ble_uuid16_t dex_adv_uuid = BLE_UUID16_INIT(0xfebc);
 
+/* CareSens Air: c4deXXXX-5a9d-11e9-8647-d663bd873d93 (Juggluco's
+ * AirGattCallback.java). Which service holds which characteristic is
+ * inferred: Juggluco finds them by UUID across all three. */
+#define AIR_UUID(x)                                                                                            \
+    BLE_UUID128_INIT(0x93, 0x3d, 0x87, 0xbd, 0x63, 0xd6, 0x47, 0x86, 0xe9, 0x11, 0x9d, 0x5a, (x) & 0xff, (x) >> 8, \
+                     0xde, 0xc4)
+
+static const ble_uuid128_t air_svc_info = AIR_UUID(0x7bda);
+static const ble_uuid128_t air_svc_scan = AIR_UUID(0x9a20); /* advertised */
+static const ble_uuid128_t air_svc_ctl = AIR_UUID(0x9dc2);
+static const ble_uuid128_t air_chr_uuid[AIR_CHR_COUNT] = {
+    [AIR_CHR_INFO1] = AIR_UUID(0x7e96),     [AIR_CHR_MODEL] = AIR_UUID(0x83c8),
+    [AIR_CHR_SERIAL] = AIR_UUID(0x8544),    [AIR_CHR_FW] = AIR_UUID(0x86a2),
+    [AIR_CHR_HW] = AIR_UUID(0x87e2),        [AIR_CHR_SW] = AIR_UUID(0x89ae),
+    [AIR_CHR_MANUFACTURER] = AIR_UUID(0x8af8), [AIR_CHR_RECORDS] = AIR_UUID(0x9b74),
+    [AIR_CHR_CONTROL] = AIR_UUID(0x9ee4),   [AIR_CHR_HANDSHAKE] = AIR_UUID(0xc61c),
+};
+
 static const ble_uuid16_t gap_svc_uuid = BLE_UUID16_INIT(0x1800);
 static const ble_uuid16_t gap_name_uuid = BLE_UUID16_INIT(0x2a00);
 static const ble_uuid16_t gap_appearance_uuid = BLE_UUID16_INIT(0x2a01);
@@ -86,9 +105,12 @@ static char ypso_adv_name[24];
 static int32_t passkey_shown = -1; /* -1: none waiting */
 static uint16_t cmd_handle, data_handle, o5_data_handle;
 static uint16_t dex_handle[CGM_CHR_COUNT];
+static uint16_t air_handle[AIR_CHR_COUNT];
 static uint16_t medtrum_read_handle, medtrum_write_handle;
 static volatile uint16_t pod_conn = BLE_HS_CONN_HANDLE_NONE;
-static volatile uint16_t cgm_conn = BLE_HS_CONN_HANDLE_NONE;
+/* The CGM's links: a Dexcom uses slot 0 only, an Air one or two. */
+static volatile uint16_t cgm_conns[AIR_CONNS] = {BLE_HS_CONN_HANDLE_NONE, BLE_HS_CONN_HANDLE_NONE};
+#define cgm_conn (cgm_conns[0])
 static volatile uint16_t medtrum_conn = BLE_HS_CONN_HANDLE_NONE;
 static volatile bool medtrum_status_notify;
 static uint8_t own_addr_type;
@@ -99,6 +121,7 @@ static dash_pod_type_t adv_type;
 static bool adv_has_id, adv_has_pdm_id;
 static uint8_t adv_id[4], adv_pdm_id[4], adv_fault, adv_alerts;
 static bool cgm_adv_on;
+static bool cgm_adv_air; /* advertise as a CareSens Air, not a Dexcom */
 static char cgm_adv_name[16];
 static uint8_t cgm_adv_addr[6];
 static bool medtrum_adv_on;
@@ -199,6 +222,39 @@ static int dex_access(uint16_t conn_handle, uint16_t attr_handle, struct ble_gat
     return rc;
 }
 
+static int cgm_slot(uint16_t h)
+{
+    for (int i = 0; i < AIR_CONNS; i++) {
+        if (h != BLE_HS_CONN_HANDLE_NONE && cgm_conns[i] == h) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* ---- the CareSens Air's characteristics -------------------------------------- */
+
+static int air_access(uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    air_chr_t chr = (air_chr_t)(intptr_t)arg;
+    int slot = cgm_app_is_air() ? cgm_slot(conn_handle) : -1;
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        uint8_t buf[32];
+        size_t n = slot >= 0 ? air_app_on_read(slot, chr, buf, sizeof buf) : 0;
+        return os_mbuf_append(ctxt->om, buf, n) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+    }
+    if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) {
+        return BLE_ATT_ERR_REQ_NOT_SUPPORTED;
+    }
+    uint8_t buf[64];
+    uint16_t len = 0;
+    int rc = flat(ctxt->om, buf, sizeof buf, &len);
+    if (rc != 0 || slot < 0) {
+        return rc; /* another device's connection: ignored */
+    }
+    return air_app_on_write(slot, chr, buf, len) == AIR_WRITE_AUTH ? BLE_ATT_ERR_INSUFFICIENT_AUTHEN : 0;
+}
+
 /* ---- GAP: the name depends on which device the phone connected to ---------- */
 
 static int gap_access(uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt *ctxt, void *arg)
@@ -212,7 +268,7 @@ static int gap_access(uint16_t conn_handle, uint16_t attr_handle, struct ble_gat
     }
     char name[16];
     xSemaphoreTake(adv_mu, portMAX_DELAY);
-    if (conn_handle == cgm_conn) {
+    if (cgm_slot(conn_handle) >= 0) {
         strcpy(name, cgm_adv_name);
     } else if (ypso_mode) {
         strcpy(name, ypso_adv_name);
@@ -400,6 +456,51 @@ static const struct ble_gatt_svc_def cgm_services[] = {
     {0},
 };
 
+#define AIR_CHR(c, fl) \
+    {.uuid = &air_chr_uuid[c].u, .access_cb = air_access, .arg = (void *)(intptr_t)(c), .flags = (fl), \
+     .val_handle = &air_handle[c]}
+#define AIR_READ BLE_GATT_CHR_F_READ
+#define AIR_OPEN (BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_NOTIFY)
+/* The record stream and control point: an encrypted link with an
+ * authenticated (PIN) key, for writes and for turning notifications on. */
+#define AIR_SECURE                                                                                   \
+    (AIR_OPEN | BLE_GATT_CHR_F_WRITE_ENC | BLE_GATT_CHR_F_WRITE_AUTHEN | BLE_GATT_CHR_F_NOTIFY_INDICATE_ENC | \
+     BLE_GATT_CHR_F_NOTIFY_INDICATE_AUTHEN)
+
+static const struct ble_gatt_svc_def air_services[] = {
+    {
+        .type = BLE_GATT_SVC_TYPE_PRIMARY,
+        .uuid = &air_svc_info.u,
+        .characteristics =
+            (struct ble_gatt_chr_def[]){
+                AIR_CHR(AIR_CHR_INFO1, AIR_READ),
+                AIR_CHR(AIR_CHR_MODEL, AIR_READ),
+                AIR_CHR(AIR_CHR_SERIAL, AIR_READ),
+                AIR_CHR(AIR_CHR_FW, AIR_READ),
+                AIR_CHR(AIR_CHR_HW, AIR_READ),
+                AIR_CHR(AIR_CHR_SW, AIR_READ),
+                AIR_CHR(AIR_CHR_MANUFACTURER, AIR_READ),
+                {0},
+            },
+    },
+    {
+        .type = BLE_GATT_SVC_TYPE_PRIMARY,
+        .uuid = &air_svc_scan.u,
+        .characteristics = (struct ble_gatt_chr_def[]){AIR_CHR(AIR_CHR_RECORDS, AIR_SECURE), {0}},
+    },
+    {
+        .type = BLE_GATT_SVC_TYPE_PRIMARY,
+        .uuid = &air_svc_ctl.u,
+        .characteristics =
+            (struct ble_gatt_chr_def[]){
+                AIR_CHR(AIR_CHR_CONTROL, AIR_SECURE),
+                AIR_CHR(AIR_CHR_HANDSHAKE, AIR_OPEN), /* C0 03 comes before the bond */
+                {0},
+            },
+    },
+    {0},
+};
+
 /* ---- advertising ------------------------------------------------------------ */
 
 static int pod_gap_event(struct ble_gap_event *event, void *arg);
@@ -503,7 +604,11 @@ static void pod_advertise_now(void)
 
 static void cgm_advertise_now(void)
 {
-    if (!synced || cgm_conn != BLE_HS_CONN_HANDLE_NONE) {
+    xSemaphoreTake(adv_mu, portMAX_DELAY);
+    bool air = cgm_adv_air;
+    xSemaphoreGive(adv_mu);
+    /* A Dexcom takes one link. The Air's own code says when there is room. */
+    if (!synced || (!air && cgm_conn != BLE_HS_CONN_HANDLE_NONE)) {
         return;
     }
     xSemaphoreTake(adv_mu, portMAX_DELAY);
@@ -517,6 +622,22 @@ static void cgm_advertise_now(void)
         if (ble_gap_ext_adv_active(CGM_INSTANCE)) {
             ble_gap_ext_adv_stop(CGM_INSTANCE);
         }
+        return;
+    }
+    if (air) {
+        /* The scan service Juggluco filters on, and "CSAir " + 4 of the serial.
+         * Both do not fit 31 bytes: the name goes in the scan response
+         * (UNVERIFIED: a real Air's split is not known). */
+        struct ble_hs_adv_fields fields = {0};
+        fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
+        fields.uuids128 = &air_svc_scan;
+        fields.num_uuids128 = 1;
+        fields.uuids128_is_complete = 1;
+        struct ble_hs_adv_fields rsp = {0};
+        rsp.name = (const uint8_t *)name;
+        rsp.name_len = strlen(name);
+        rsp.name_is_complete = 1;
+        adv_start(CGM_INSTANCE, &fields, &rsp, addr, cgm_gap_event);
         return;
     }
     /* Like a Dexcom: the FEBC service and the name, in the advertisement. */
@@ -590,6 +711,18 @@ static void security_for(bool pump_link)
     ble_hs_cfg.sm_their_key_dist = display ? BLE_SM_PAIR_KEY_DIST_ID : BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
 }
 
+/* A CareSens Air has no screen either, but a PIN printed on its box: the
+ * central types it (passkey entry, MITM), and the sim injects it as a fixed
+ * passkey. Keys both ways. LE legacy pairing, as the rest of the board
+ * (UNVERIFIED: whether a real Air uses Secure Connections is not known). */
+static void security_air(void)
+{
+    ble_hs_cfg.sm_io_cap = BLE_HS_IO_DISPLAY_ONLY;
+    ble_hs_cfg.sm_mitm = 1;
+    ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+}
+
 /* ---- one bond store, two devices --------------------------------------------------------
  *
  * The board is two Bluetooth devices, the pump and the CGM, but NimBLE keeps
@@ -618,8 +751,12 @@ static bool for_cgm(const ble_addr_t *a)
     if (store_ns_force >= 0) {
         return store_ns_force == 1;
     }
-    bool pe = false, ce = false;
-    bool p = conn_peer(pod_conn, a, &pe), c = conn_peer(cgm_conn, a, &ce);
+    bool pe = false, ce = false, ce2 = false;
+    bool p = conn_peer(pod_conn, a, &pe), c = conn_peer(cgm_conns[0], a, &ce);
+    if (!c && conn_peer(cgm_conns[1], a, &ce2)) {
+        c = true;
+        ce = ce2;
+    }
     if (p && c) {
         return !ce && pe; /* both: the one still being secured */
     }
@@ -823,12 +960,102 @@ static int pod_gap_event(struct ble_gap_event *event, void *arg)
     return 0;
 }
 
+static air_peer_t air_peer(const ble_addr_t *a)
+{
+    air_peer_t p = {.type = (uint8_t)(a->type & 1)};
+    memcpy(p.val, a->val, 6);
+    return p;
+}
+
+/* The Air's link events, slot by slot (air.c decides; this does the radio). */
+static void air_gap_event(struct ble_gap_event *event)
+{
+    struct ble_gap_conn_desc d;
+    int slot;
+    switch (event->type) {
+    case BLE_GAP_EVENT_PASSKEY_ACTION: {
+        slot = cgm_slot(event->passkey.conn_handle);
+        uint32_t pin = 0;
+        if (slot < 0 || event->passkey.params.action != BLE_SM_IOACT_DISP) {
+            ESP_LOGW(TAG, "CareSens Air: pairing asked for action %d, which it does not do",
+                     event->passkey.params.action);
+        } else if (air_app_may_pair(slot, &pin)) {
+            struct ble_sm_io io = {.action = BLE_SM_IOACT_DISP, .passkey = pin};
+            ESP_LOGW(TAG, "CareSens Air pairing: the PIN %06u (on the panel) is the passkey", (unsigned)pin);
+            ble_sm_inject_io(event->passkey.conn_handle, &io);
+        } else {
+            ESP_LOGW(TAG, "CareSens Air: pairing refused (bond slot rules): hanging up");
+            ble_gap_terminate(event->passkey.conn_handle, BLE_ERR_AUTH_FAIL);
+        }
+        break;
+    }
+    case BLE_GAP_EVENT_ENC_CHANGE:
+        slot = cgm_slot(event->enc_change.conn_handle);
+        if (slot < 0) {
+            break;
+        }
+        if (event->enc_change.status != 0) {
+            /* 0x206 (key missing) and the like: the central's keys are not
+             * this sensor's. It may pair again: that is a device change. */
+            ESP_LOGW(TAG, "CareSens Air link %d: encryption failed (%d): the central must pair again", slot,
+                     event->enc_change.status);
+        } else if (ble_gap_conn_find(event->enc_change.conn_handle, &d) == 0) {
+            air_peer_t id = air_peer(&d.peer_id_addr);
+            air_app_on_encrypted(slot, &id, d.sec_state.authenticated);
+        }
+        break;
+    case BLE_GAP_EVENT_MTU:
+        slot = cgm_slot(event->mtu.conn_handle);
+        ESP_LOGI(TAG, "CareSens Air link %d: MTU %u", slot, event->mtu.value);
+        if (slot >= 0) {
+            air_app_on_mtu(slot, event->mtu.value);
+        }
+        break;
+    case BLE_GAP_EVENT_SUBSCRIBE:
+        slot = cgm_slot(event->subscribe.conn_handle);
+        for (int c = 0; slot >= 0 && c < AIR_CHR_COUNT; c++) {
+            if (event->subscribe.attr_handle == air_handle[c]) {
+                air_app_on_subscribe(slot, (air_chr_t)c, event->subscribe.cur_notify || event->subscribe.cur_indicate);
+            }
+        }
+        break;
+    default:
+        break;
+    }
+}
+
 static int cgm_gap_event(struct ble_gap_event *event, void *arg)
 {
+    bool air = cgm_app_is_air();
     switch (event->type) {
     case BLE_GAP_EVENT_CONNECT:
         if (event->connect.status == 0) {
-            cgm_conn = event->connect.conn_handle;
+            uint16_t h = event->connect.conn_handle;
+            int slot = -1;
+            for (int i = 0; i < (air ? AIR_CONNS : 1); i++) {
+                if (cgm_conns[i] == BLE_HS_CONN_HANDLE_NONE) {
+                    slot = i;
+                    break;
+                }
+            }
+            if (slot < 0) {
+                ESP_LOGW(TAG, "a central connected to the CGM with no link free: hanging up");
+                ble_gap_terminate(h, BLE_ERR_REM_USER_CONN_TERM);
+                break;
+            }
+            cgm_conns[slot] = h;
+            if (air) {
+                struct ble_gap_conn_desc d;
+                security_air();
+                air_peer_t p = {0};
+                if (ble_gap_conn_find(h, &d) == 0) {
+                    p = air_peer(&d.peer_ota_addr);
+                }
+                if (!air_app_on_connect(slot, &p)) {
+                    ble_gap_terminate(h, BLE_ERR_REM_USER_CONN_TERM);
+                }
+                break;
+            }
             security_for(false);
             ESP_LOGI(TAG, "CGM link security config: io %u, mitm %u, sc %u, sc_only %u, level %u, bonding %u",
                      ble_hs_cfg.sm_io_cap, ble_hs_cfg.sm_mitm, ble_hs_cfg.sm_sc, ble_hs_cfg.sm_sc_only,
@@ -843,27 +1070,51 @@ static int cgm_gap_event(struct ble_gap_event *event, void *arg)
         /* 0x205 later means the device's key is not the one kept here: it must pair again. */
         ESP_LOGI(TAG, "CGM link encryption %s (status %d)", event->enc_change.status == 0 ? "on" : "failed",
                  event->enc_change.status);
+        if (air) {
+            air_gap_event(event);
+        }
         break;
     case BLE_GAP_EVENT_REPEAT_PAIRING: {
         /* A device bonded to the CGM pairs again (its key was lost): forget the
-         * CGM's old bond for it, not its pump bond (split_delete), and go on. */
+         * CGM's old bond for it, never its pump bond, and go on. (For an Air,
+         * air.c then decides whether the new pairing may keep the slot.) */
         struct ble_gap_conn_desc desc;
         if (ble_gap_conn_find(event->repeat_pairing.conn_handle, &desc) == 0) {
+            store_ns_force = 1;
             ble_store_util_delete_peer(&desc.peer_id_addr);
+            store_ns_force = -1;
         }
         ESP_LOGI(TAG, "a device pairs with the CGM again: its old CGM bond forgotten");
         return BLE_GAP_REPEAT_PAIRING_RETRY;
     }
-    case BLE_GAP_EVENT_DISCONNECT:
-        ESP_LOGI(TAG, "CGM link closed (reason 0x%x)", event->disconnect.reason);
-        cgm_conn = BLE_HS_CONN_HANDLE_NONE;
-        cgm_app_on_disconnect(); /* may advertise again */
+    case BLE_GAP_EVENT_DISCONNECT: {
+        int slot = cgm_slot(event->disconnect.conn.conn_handle);
+        ESP_LOGI(TAG, "CGM link %d closed (reason 0x%x)", slot, event->disconnect.reason);
+        if (slot >= 0) {
+            cgm_conns[slot] = BLE_HS_CONN_HANDLE_NONE;
+        }
+        if (air) {
+            air_app_on_disconnect(slot); /* advertises again on its next tick */
+        } else {
+            cgm_app_on_disconnect(); /* may advertise again */
+        }
         break;
+    }
     case BLE_GAP_EVENT_SUBSCRIBE:
+        if (air) {
+            air_gap_event(event);
+            break;
+        }
         for (int c = 0; c < CGM_CHR_COUNT; c++) {
             if (event->subscribe.attr_handle == dex_handle[c]) {
                 cgm_app_on_subscribe((cgm_chr_t)c, event->subscribe.cur_notify || event->subscribe.cur_indicate);
             }
+        }
+        break;
+    case BLE_GAP_EVENT_PASSKEY_ACTION:
+    case BLE_GAP_EVENT_MTU:
+        if (air) {
+            air_gap_event(event);
         }
         break;
     default:
@@ -977,7 +1228,7 @@ void ble_start(uint8_t pump_mode, uint8_t fw, const char *ypso_name)
     } else if (medtrum_mode) {
         pump = medtrum_services;
     }
-    const struct ble_gatt_svc_def *all[] = {gap_services, pump, cgm_services};
+    const struct ble_gatt_svc_def *all[] = {gap_services, pump, cgm_services, air_services};
     for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) {
         ESP_ERROR_CHECK(ble_gatts_count_cfg(all[i]));
         ESP_ERROR_CHECK(ble_gatts_add_svcs(all[i]));
@@ -1104,10 +1355,50 @@ void ble_cgm_advertise(void *ctx, bool on, const char *name, const uint8_t addr[
 {
     xSemaphoreTake(adv_mu, portMAX_DELAY);
     cgm_adv_on = on;
+    cgm_adv_air = false;
     strncpy(cgm_adv_name, name, sizeof cgm_adv_name - 1);
     memcpy(cgm_adv_addr, addr, 6);
     xSemaphoreGive(adv_mu);
     cgm_advertise_now();
+}
+
+/* ---- the CareSens Air: the radio half of air_io_t ---------------------------------- */
+
+void ble_air_send(void *ctx, int slot, air_chr_t chr, const uint8_t *p, size_t n)
+{
+    if (slot >= 0 && slot < AIR_CONNS) {
+        notify(cgm_conns[slot], air_handle[chr], p, n);
+    }
+}
+
+void ble_air_disconnect(void *ctx, int slot)
+{
+    uint16_t c = slot >= 0 && slot < AIR_CONNS ? cgm_conns[slot] : BLE_HS_CONN_HANDLE_NONE;
+    if (c != BLE_HS_CONN_HANDLE_NONE) {
+        ble_gap_terminate(c, BLE_ERR_REM_USER_CONN_TERM);
+    }
+}
+
+void ble_air_advertise(void *ctx, bool on, const char *name, const uint8_t addr[6])
+{
+    xSemaphoreTake(adv_mu, portMAX_DELAY);
+    cgm_adv_on = on;
+    cgm_adv_air = true;
+    strncpy(cgm_adv_name, name, sizeof cgm_adv_name - 1);
+    memcpy(cgm_adv_addr, addr, 6);
+    xSemaphoreGive(adv_mu);
+    cgm_advertise_now();
+}
+
+/* The radio's keys for one central, in the CGM's half of the store only. */
+void ble_air_forget(void *ctx, const air_peer_t *peer)
+{
+    ble_addr_t a = {.type = peer->type};
+    memcpy(a.val, peer->val, 6);
+    store_ns_force = 1;
+    int rc = ble_store_util_delete_peer(&a);
+    store_ns_force = -1;
+    ESP_LOGI(TAG, "CareSens Air: keys for ..%02X forgotten (%d)", peer->val[0], rc);
 }
 
 /* ---- the Medtrum base: the radio half of medtrum_io_t --------------------------- */

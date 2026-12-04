@@ -231,7 +231,7 @@ static esp_err_t redirect_g7(httpd_req_t *req)
 
 static esp_err_t send_cgm_status(httpd_req_t *req)
 {
-    char json[1400];
+    static char json[2600]; /* the CGM's, and the CareSens Air's; one request at a time */
     size_t n = cgm_app_status_json(json, sizeof json);
     if (n == 0) {
         return httpd_resp_send_500(req);

@@ -126,6 +126,44 @@ void store_save_cgm(void *ctx, const cgm_state_t *st)
     }
 }
 
+bool store_load_air(air_state_t *st)
+{
+    memset(st, 0, sizeof *st);
+    size_t len = sizeof *st;
+    if (nvs_get_blob(nvs, "air", st, &len) != ESP_OK || len != sizeof *st) {
+        return false;
+    }
+    return st->version == AIR_STATE_VERSION;
+}
+
+void store_save_air(void *ctx, const air_state_t *st)
+{
+    esp_err_t err = nvs_set_blob(nvs, "air", st, sizeof *st);
+    if (err == ESP_OK) {
+        err = nvs_commit(nvs);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "could not save the CareSens Air state: %s", esp_err_to_name(err));
+    }
+}
+
+/* Kept on its own, so that no status or state blob carries it. */
+bool store_load_air_key(uint8_t key[AIR_KEY_LEN])
+{
+    size_t len = AIR_KEY_LEN;
+    return nvs_get_blob(nvs, "air_key", key, &len) == ESP_OK && len == AIR_KEY_LEN;
+}
+
+void store_save_air_key(const uint8_t *key)
+{
+    if (key) {
+        nvs_set_blob(nvs, "air_key", key, AIR_KEY_LEN);
+    } else {
+        nvs_erase_key(nvs, "air_key");
+    }
+    nvs_commit(nvs);
+}
+
 uint8_t store_load_pump(void)
 {
     uint8_t v = 0;
