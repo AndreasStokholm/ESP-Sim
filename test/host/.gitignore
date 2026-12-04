@@ -3,3 +3,5 @@ draw_tests
 serial_tests
 portal_tests
 dns_tests
+bond_tests
+bond_tests.dSYM/
