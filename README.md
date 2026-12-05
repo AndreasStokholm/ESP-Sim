@@ -46,28 +46,6 @@ idf.py -p /dev/cu.usbmodem1101 build flash monitor
 
 (Use your board's port: `ls /dev/cu.usbmodem*`.)
 
-**PSRAM.** `sdkconfig.defaults` turns on the octal PSRAM of an ESP32-S3R8
-(8 MB). The Medtrum record log lives there, which leaves the chip's internal
-RAM to Wi-Fi, Bluetooth and the web server. A board without PSRAM still boots
-and keeps a smaller log (see [Medtrum record log](#medtrum-record-log)).
-
-The defaults only fill in a new `sdkconfig`. If you built before this change,
-your `sdkconfig` still has PSRAM off: turn it on before building, or delete
-`sdkconfig` to start again from the defaults (that also drops anything you set
-in `idf.py menuconfig`).
-
-```bash
-idf.py menuconfig
-```
-
-In *Component config → ESP PSRAM*, tick *Support for external, SPI-connected
-RAM*. Under *SPI RAM config*, set the mode to *Octal Mode PSRAM* and tick
-*Ignore PSRAM when not found*.
-
-To check it on the board, look for `record log: 1024 records in PSRAM` in the
-monitor at start-up, or *PSRAM free* on the settings page (`/settings`).
-*None* there means the board has no PSRAM or the build has it off.
-
 **Local time.** The board keeps the local time of wherever its control panel
 is opened: the panel sends the browser's time zone, and the board keeps it.
 The simulated YpsoPump's clock follows: at start-up, at each network time
@@ -96,6 +74,30 @@ tools/remote.sh flash 192.168.1.50
 The flash is laid out in two app slots for this (`partitions.csv`). A board
 flashed before then needs one USB flash to move to that layout; the saved
 pump, CGM, Bluetooth bonds and Wi-Fi stay where they are and are kept.
+
+### PSRAM
+
+`sdkconfig.defaults` turns on the octal PSRAM of an ESP32-S3R8
+(8 MB). The Medtrum record log lives there, which leaves the chip's internal
+RAM to Wi-Fi, Bluetooth and the web server. A board without PSRAM still boots
+and keeps a smaller log (see [Medtrum record log](#medtrum-record-log)).
+
+The defaults only fill in a new `sdkconfig`. If your tree was built before
+PSRAM was added here, its `sdkconfig` still has PSRAM off: turn it on before building, or delete
+`sdkconfig` to start again from the defaults (that also drops anything you set
+in `idf.py menuconfig`).
+
+```bash
+idf.py menuconfig
+```
+
+In *Component config → ESP PSRAM*, tick *Support for external, SPI-connected
+RAM*. Under *SPI RAM config*, set the mode to *Octal Mode PSRAM* and tick
+*Ignore PSRAM when not found*.
+
+To check it on the board, look for `record log: 1024 records in PSRAM` in the
+monitor at start-up, or *PSRAM free* on the settings page (`/settings`).
+*None* there means the board has no PSRAM or the build has it off.
 
 ## Using it
 
