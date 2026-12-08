@@ -41,6 +41,13 @@ static void log_line(void *ctx, const char *msg)
     ESP_LOGI(TAG, "%s", msg);
 }
 
+/* Each subscribe, write and notification. Compiled out unless the build's
+ * CONFIG_LOG_MAXIMUM_LEVEL is DEBUG; then esp_log_level_set("cgm", ESP_LOG_DEBUG). */
+static void debug_line(void *ctx, const char *msg)
+{
+    ESP_LOGD(TAG, "%s", msg);
+}
+
 static int32_t utc_offset(void *ctx)
 {
     time_t t = time(NULL);
@@ -102,6 +109,7 @@ static const cgm_io_t io = {
     .now = now_s,
     .save = store_save_cgm,
     .log = log_line,
+    .debug = debug_line,
     .utc_offset = utc_offset,
     .pump_insulin = pump_insulin,
     .on_reading = on_reading,

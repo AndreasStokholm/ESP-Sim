@@ -148,6 +148,9 @@ typedef struct {
     int64_t (*now)(void *ctx); /* Unix seconds */
     void (*save)(void *ctx, const cgm_state_t *st);
     void (*log)(void *ctx, const char *msg);
+    /* Each subscribe, write and notification, for debugging a phone's setup.
+     * NULL: not logged. */
+    void (*debug)(void *ctx, const char *msg);
     /* The local zone, seconds east of UTC (meal times). NULL: UTC. */
     int32_t (*utc_offset)(void *ctx);
     /* The simulated pump's cumulative delivery, hundredths of a unit, or -1
