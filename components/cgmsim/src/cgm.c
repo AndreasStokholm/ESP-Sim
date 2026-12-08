@@ -780,6 +780,15 @@ void cgm_force_advertise(cgm_t *c)
     cgm_tick(c);
 }
 
+void cgm_stop_advertise(cgm_t *c)
+{
+    int64_t now = c->io->now(c->io->ctx);
+    c->force_until = 0;
+    c->window_end = now;
+    c->rx_until = now;
+    cgm_tick(c);
+}
+
 void cgm_force_reading(cgm_t *c)
 {
     cgm_state_t *st = &c->st;

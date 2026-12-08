@@ -651,6 +651,17 @@ static void test_g6_force(void)
         CHECK(frames == 0 || k > 0); /* nothing else was missed on the first */
         cgm_on_disconnect(&c);
     }
+    /* Stop advertising: even with a reading due, until the next one. */
+    cgm_force_reading(&c);
+    CHECK(fk.advertising);
+    cgm_stop_advertise(&c);
+    CHECK(!fk.advertising);
+    run(&c, 5);
+    CHECK(!fk.advertising);
+    cgm_force_advertise(&c);
+    CHECK(fk.advertising);
+    cgm_stop_advertise(&c);
+    CHECK(!fk.advertising);
     CHECK(distinct >= 6); /* random, not the same each time */
     /* The schedule goes on after them, with a later reading. */
     run(&c, CGM_READING_INTERVAL);

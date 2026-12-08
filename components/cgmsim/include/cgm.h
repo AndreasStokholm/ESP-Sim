@@ -209,6 +209,8 @@ void cgm_set_signal_loss(cgm_t *c, bool on);
 void cgm_skip_warmup(cgm_t *c);
 /* Advertise for a window now, though nothing is due (and despite signal loss). */
 void cgm_force_advertise(cgm_t *c);
+/* Stop advertising now, whatever was due: until the next reading. */
+void cgm_stop_advertise(cgm_t *c);
 /* G6: an Anubis-modded transmitter (or stock); the warm-up and lifetime follow. */
 void cgm_set_anubis(cgm_t *c, bool on);
 /* G6: the battery level the transmitter reports (cgm_battery_t). */
