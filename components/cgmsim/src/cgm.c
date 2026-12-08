@@ -293,12 +293,16 @@ static const cgm_reading_t *latest(const cgm_t *c)
 static void make_reading(cgm_t *c, uint32_t n, int64_t now)
 {
     cgm_state_t *st = &c->st;
+    uint32_t prev_t = st->n_hist ? st->hist[st->n_hist - 1].t : 0;
     cgm_reading_t r = {
         .t = (uint32_t)(st->activated + (int64_t)n * CGM_READING_INTERVAL),
         .seq = n + 1,
         .state = cgm_current_state(st, now),
         .trend = st->trend,
     };
+    if (r.t <= prev_t) {
+        r.t = prev_t + 1; /* never before the last one's (a history from an older save) */
+    }
     if (st->pattern == CGM_PATTERN_PERSON) {
         /* The virtual person: the sensor's value now; the trend over the last
          * 15 minutes, as a Dexcom reports it. */
@@ -365,6 +369,12 @@ void cgm_tick(cgm_t *c)
         person_advance(c, now); /* a step a minute, between readings too */
     }
     uint32_t n = now > st->activated ? (uint32_t)((now - st->activated) / CGM_READING_INTERVAL) : 0;
+    if (st->next_n > n + 1) {
+        /* Ahead of the clock (a save from another interval, or the clock moved back):
+         * the next reading is due now, not hours away. */
+        logf_(c, "next reading was due at slot %u, now at %u: resetting", (unsigned)st->next_n, (unsigned)n);
+        st->next_n = n;
+    }
     if (st->kind == CGM_AIR) {
         /* The Air's radio is air.c's: only the readings are made here. */
         if (st->n_hist == 0 || n >= st->next_n) {

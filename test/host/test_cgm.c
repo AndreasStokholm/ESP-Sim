@@ -640,6 +640,27 @@ static void test_fixed_wave(void)
     CHECK(c.st.hist[c.st.n_hist - 1].glucose == 120 && c.st.hist[c.st.n_hist - 1].trend == 0);
 }
 
+/* ---- a save whose next reading is hours ahead heals itself ------------------------- */
+
+static void test_next_reading_ahead(void)
+{
+    static cgm_t c;
+    cgm_state_t st;
+    memset(&fk, 0, sizeof fk);
+    fk.now = 1800000000;
+    cgm_state_fresh(&st, CGM_G6, "81AB7Q", fk.now);
+    st.activated = fk.now - 3 * 86400;
+    st.session_start = st.activated;
+    st.warmup_done = st.activated;
+    st.next_n = (uint32_t)(3 * 86400 / 60); /* counted in minutes, as a build with a 1-minute interval would save it */
+    cgm_init(&c, &st, &fio);
+    run(&c, 1);
+    CHECK(c.st.n_hist == 1);
+    CHECK(c.st.next_n <= (uint32_t)(3 * 86400 / CGM_READING_INTERVAL) + 1);
+    run(&c, CGM_READING_INTERVAL);
+    CHECK(c.st.n_hist == 2 && c.st.hist[1].t > c.st.hist[0].t);
+}
+
 void test_cgm_all(void)
 {
     test_formats();
@@ -648,6 +669,7 @@ void test_cgm_all(void)
     test_g6_active();
     test_g6_slots();
     test_fixed_wave();
+    test_next_reading_ahead();
     test_status();
     test_person();
 }
