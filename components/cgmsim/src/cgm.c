@@ -374,7 +374,7 @@ void cgm_tick(cgm_t *c)
     bool app_due = r && r->seq != st->delivered;
     bool rx_due = r && st->kind == CGM_G6 && r->seq != st->delivered_rx && now < c->rx_until;
     if (!c->connected) {
-        advertise(c, (app_due || rx_due) && !st->signal_loss && now < c->window_end);
+        advertise(c, ((app_due || rx_due) && !st->signal_loss && now < c->window_end) || now < c->force_until);
     } else if ((c->sent_glucose && now - c->last_activity >= IDLE_END) || now - c->connected_at >= CONN_MAX) {
         logf_(c, "hanging up");
         c->io->disconnect(c->io->ctx);
@@ -732,6 +732,36 @@ void cgm_set_state(cgm_t *c, uint8_t forced_state)
 {
     c->st.forced_state = forced_state;
     save(c);
+}
+
+void cgm_force_advertise(cgm_t *c)
+{
+    c->force_until = c->io->now(c->io->ctx) + WINDOW;
+    cgm_tick(c);
+}
+
+void cgm_force_reading(cgm_t *c)
+{
+    cgm_state_t *st = &c->st;
+    int64_t now = c->io->now(c->io->ctx);
+    if (st->kind == CGM_OFF || st->kind == CGM_AIR) {
+        return;
+    }
+    if (st->n_hist == 0) {
+        cgm_tick(c);
+    }
+    /* Only the latest is unsent: zero would backfill the whole history in one go. */
+    uint32_t before = latest(c) ? latest(c)->seq - 1 : 0;
+    st->delivered = before;
+    st->delivered_rx = before;
+    c->window_end = now + WINDOW;
+    c->rx_until = c->window_end;
+    c->force_until = 0;
+    save(c);
+    if (c->connected) {
+        c->io->disconnect(c->io->ctx); /* so the app's next connection asks for it again */
+    }
+    cgm_tick(c);
 }
 
 void cgm_set_signal_loss(cgm_t *c, bool on)

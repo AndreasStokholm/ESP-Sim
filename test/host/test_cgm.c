@@ -604,6 +604,42 @@ static void test_status(void)
 
 static void test_person(void);
 
+/* ---- the panel's force buttons, with a fixed +5 mg/dL/min trend ------------------- */
+
+static void test_g6_force(void)
+{
+    static cgm_t c;
+    cgm_state_t st;
+    memset(&fk, 0, sizeof fk);
+    fk.now = 1800000000;
+    cgm_state_fresh(&st, CGM_G6, "81AB7Q", fk.now);
+    cgm_init(&c, &st, &fio);
+    cgm_skip_warmup(&c);
+    cgm_set_glucose(&c, 100, 50);
+    run(&c, 3 * 3600); /* history full, glucose pinned at the ceiling */
+    CHECK(c.st.glucose <= 400 && c.st.glucose >= 40);
+    cgm_set_glucose(&c, 100, 50);
+    run(&c, CGM_READING_INTERVAL);
+    CHECK(c.st.glucose == 125); /* +5 mg/dL a minute, a reading every 5 */
+    for (int k = 0; k < 3; k++) {
+        cgm_force_advertise(&c);
+        CHECK(fk.advertising);
+        cgm_force_reading(&c);
+        connect(&c);
+        clear_sent();
+        cgm_on_subscribe(&c, CGM_CHR_AUTH, true);
+        cgm_on_subscribe(&c, CGM_CHR_CONTROL, true);
+        cgm_on_subscribe(&c, CGM_CHR_BACKFILL, true);
+        CHECK(find(CGM_CHR_CONTROL, 0x4f, 0) >= 0);
+        int frames = 0;
+        for (int i = 0; i < fk.n_sent; i++) {
+            frames += fk.sent[i].chr == CGM_CHR_BACKFILL;
+        }
+        CHECK(frames == 0); /* the latest reading only: no backfill of the history */
+        cgm_on_disconnect(&c);
+    }
+}
+
 void test_cgm_all(void)
 {
     test_formats();
@@ -611,6 +647,7 @@ void test_cgm_all(void)
     test_g6_passive();
     test_g6_active();
     test_g6_slots();
+    test_g6_force();
     test_status();
     test_person();
 }

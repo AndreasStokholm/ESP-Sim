@@ -240,6 +240,8 @@
       </div>
       <div class="actions">
         <button id="cgmSkip">Skip warm-up</button>
+        <button id="cgmAdv">Advertise now</button>
+        <button id="cgmSend">Send reading now</button>
         <label style="display:flex;gap:8px;align-items:center;margin:0;font-size:14px;color:var(--fg)"><input type="checkbox" id="cgmLoss"> Signal loss (readings missed, backfilled later)</label>
       </div>
     </div>
@@ -480,6 +482,8 @@ $('g7New').onclick = ()=>{ if(!sure('Start a new G7 sensor? It makes a new pairi
   cgmSend({command:'cgmNew', kind:7, id:''}, 'Started a G7'); };
 $('cgmStateSet').onclick = ()=>{ cgmEdited.cgmStateIn=false; cgmSend({command:'cgmState', state:+$('cgmStateIn').value}, 'State set'); };
 $('cgmSkip').onclick = ()=>cgmSend({command:'cgmSkipWarmup'}, 'Warm-up skipped');
+$('cgmAdv').onclick = ()=>cgmSend({command:'cgmForceAdvertise'}, 'Advertising for a minute');
+$('cgmSend').onclick = ()=>cgmSend({command:'cgmForceReading'}, 'Latest reading marked unsent');
 $('cgmLoss').onchange = ()=>cgmSend({command:'cgmSignalLoss', on:$('cgmLoss').checked}, $('cgmLoss').checked ? 'Signal lost' : 'Signal back');
 
 /* The source box: the four ways to make glucose, each with its own settings. */

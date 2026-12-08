@@ -171,6 +171,7 @@ typedef struct {
     bool advertising;
     int64_t window_end;
     int64_t rx_until;         /* G6: advertise for the receiver slot until then */
+    int64_t force_until;      /* the panel's "advertise now": advertise until then, whatever is due */
 } cgm_t;
 
 /* A fresh G6 transmitter (id NULL: a random one) or G7 sensor, started now.
@@ -198,6 +199,10 @@ void cgm_set_glucose(cgm_t *c, uint16_t glucose, int8_t trend);
 void cgm_set_state(cgm_t *c, uint8_t forced_state);
 void cgm_set_signal_loss(cgm_t *c, bool on);
 void cgm_skip_warmup(cgm_t *c);
+/* Advertise for a window now, though nothing is due (and despite signal loss). */
+void cgm_force_advertise(cgm_t *c);
+/* Treat the latest reading as unsent, to every slot, and advertise for it. */
+void cgm_force_reading(cgm_t *c);
 /* The virtual person (CGM_PATTERN_PERSON). 0 keeps a value as it is. */
 void cgm_set_pattern(cgm_t *c, cgm_pattern_t pattern, cgm_insulin_t source, uint16_t isf, uint16_t icr,
                      uint16_t basal_need);
