@@ -130,7 +130,13 @@ typedef struct {
     /* G6 receiver slot (0x01: a receiver, pump or watch): the last reading's
      * seq it was sent. `delivered` above is the phone app's slot (0x02). */
     uint32_t delivered_rx;
+    /* G6 transmitter, added later again (an older save loads stock, battery normal). */
+    uint8_t anubis;  /* 1: an Anubis-modded transmitter: 180 days, a 50-minute warm-up, a third slot */
+    uint8_t battery; /* cgm_battery_t */
 } cgm_state_t;
+
+/* The battery level the panel sets (G6SensorKit's low is battery B <= 2.75 V, very low <= 2.70 V). */
+typedef enum { CGM_BATTERY_NORMAL = 0, CGM_BATTERY_LOW, CGM_BATTERY_VERY_LOW } cgm_battery_t;
 
 typedef struct {
     void *ctx;
@@ -203,6 +209,12 @@ void cgm_set_signal_loss(cgm_t *c, bool on);
 void cgm_skip_warmup(cgm_t *c);
 /* Advertise for a window now, though nothing is due (and despite signal loss). */
 void cgm_force_advertise(cgm_t *c);
+/* G6: an Anubis-modded transmitter (or stock); the warm-up and lifetime follow. */
+void cgm_set_anubis(cgm_t *c, bool on);
+/* G6: the battery level the transmitter reports (cgm_battery_t). */
+void cgm_set_battery(cgm_t *c, cgm_battery_t level);
+/* G6: the battery status reply (0x23, 12 bytes) with the voltages for the level. */
+size_t cgm_g6_battery_msg(const cgm_state_t *st, int64_t now, uint8_t out[12]);
 /* Make a reading now with a random glucose (40-400), and advertise for it. */
 void cgm_force_reading(cgm_t *c);
 /* The virtual person (CGM_PATTERN_PERSON). 0 keeps a value as it is. */

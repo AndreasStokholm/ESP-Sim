@@ -657,6 +657,85 @@ static void test_g6_force(void)
     CHECK(c.st.hist[c.st.n_hist - 1].seq > seq + 8);
 }
 
+/* ---- G6 battery, Anubis and the battery level ------------------------------------ */
+
+static void test_g6_battery_anubis(void)
+{
+    static cgm_t c;
+    cgm_state_t st;
+    uint8_t m[12];
+    memset(&fk, 0, sizeof fk);
+    fk.now = 1800000000;
+    cgm_state_fresh(&st, CGM_G6, "81AB7Q", fk.now);
+    cgm_init(&c, &st, &fio);
+
+    /* The frame G6SensorKit's own test decodes: 3.16 V, 3.03 V, 717, 31 days, 36 C. */
+    c.st.activated = fk.now - 31 * 86400;
+    size_t n = cgm_g6_battery_msg(&c.st, fk.now, m);
+    const uint8_t want[12] = {0x23, 0x00, 0x3c, 0x01, 0x2f, 0x01, 0xcd, 0x02, 0x1f, 0x24, 0x7b, 0xae};
+    CHECK(n == 12 && memcmp(m, want, 12) == 0);
+    CHECK(crc_ok(m, 12));
+
+    /* Levels: battery B at or under 2.75 V is low, 2.70 V very low, and the status says so. */
+    cgm_set_battery(&c, CGM_BATTERY_LOW);
+    cgm_g6_battery_msg(&c.st, fk.now, m);
+    CHECK(le16(m + 4) == 275 && le16(m + 2) == 300 && m[1] == 0x81);
+    cgm_set_battery(&c, CGM_BATTERY_VERY_LOW);
+    cgm_g6_battery_msg(&c.st, fk.now, m);
+    CHECK(le16(m + 4) == 270 && m[1] == 0x81);
+    uint8_t g[16];
+    cgm_reading_t r = {.t = (uint32_t)fk.now, .seq = 1, .glucose = 100, .state = 6};
+    cgm_g6_glucose_msg(&c.st, &r, 0x4f, g);
+    CHECK(g[1] == 0x81 && crc_ok(g, 16));
+    cgm_set_battery(&c, CGM_BATTERY_NORMAL);
+    cgm_g6_glucose_msg(&c.st, &r, 0x4f, g);
+    CHECK(g[1] == 0);
+
+    /* Over the link: the battery request, and the version's lifetime. */
+    cgm_new_sensor(&c, CGM_G6, "81AB7Q");
+    CHECK(c.st.warmup_done - fk.now == 2 * 3600); /* stock */
+    connect(&c);
+    clear_sent();
+    uint8_t req[2] = {0x22};
+    send_cmd(&c, req, 1);
+    CHECK(fk.n_sent == 1 && fk.sent[0].p[0] == 0x23 && fk.sent[0].n == 12 && crc_ok(fk.sent[0].p, 12));
+    clear_sent();
+    uint8_t ver[2] = {0x4a};
+    send_cmd(&c, ver, 1);
+    CHECK(fk.sent[0].n == 19 && le16(fk.sent[0].p + 13) == 90);
+    cgm_on_disconnect(&c);
+
+    /* Anubis: 180 days, and a warm-up of 50 minutes, even under way. */
+    cgm_set_anubis(&c, true);
+    CHECK(c.st.warmup_done - c.st.session_start == 50 * 60);
+    connect(&c);
+    clear_sent();
+    send_cmd(&c, ver, 1);
+    CHECK(le16(fk.sent[0].p + 13) == 180);
+    cgm_on_disconnect(&c);
+    cgm_new_sensor(&c, CGM_G6, "81AB7Q"); /* a new transmitter keeps the setting */
+    CHECK(c.st.anubis && c.st.warmup_done - c.st.session_start == 50 * 60);
+    run(&c, 49 * 60);
+    CHECK(cgm_current_state(&c.st, fk.now) == CGM_STATE_WARMUP);
+    run(&c, 2 * 60);
+    CHECK(cgm_current_state(&c.st, fk.now) == CGM_STATE_OK);
+    /* A warm-up already over is not started again by the toggle. */
+    cgm_set_anubis(&c, false);
+    CHECK(cgm_current_state(&c.st, fk.now) == CGM_STATE_OK);
+
+    /* Anubis' third slot (0x03) is served like the receiver's, beside the phone app's. */
+    cgm_set_anubis(&c, true);
+    cgm_set_signal_loss(&c, false);
+    run(&c, CGM_READING_INTERVAL);
+    connect(&c);
+    CHECK(login(&c, "81AB7Q", 0x02) && read_glucose(&c));
+    cgm_on_disconnect(&c);
+    run(&c, 1);
+    connect(&c);
+    CHECK(login(&c, "81AB7Q", 0x03) && read_glucose(&c));
+    cgm_on_disconnect(&c);
+}
+
 /* ---- an app that reconnects at once must not keep a G6 advertising for ever ---------- */
 
 static void test_g6_bounce_loop(void)
@@ -697,6 +776,7 @@ void test_cgm_all(void)
     test_g6_slots();
     test_g6_force();
     test_g6_bounce_loop();
+    test_g6_battery_anubis();
     test_status();
     test_person();
 }

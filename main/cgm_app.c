@@ -419,7 +419,7 @@ static const char *air_command(const char *cmd, const char *body)
 
 /* {"command": "cgmNew", "kind": 0|6|7|10, "id": "81AB7Q", "serial", "pin"},
  * "cgmGlucose" {glucose, trend}, "cgmState" {state}, "cgmSignalLoss" {on},
- * "cgmSkipWarmup", "cgmForceAdvertise", "cgmForceReading", and the Air's "air..." commands.
+ * "cgmSkipWarmup", "cgmAnubis" {on}, "cgmBattery" {level 0-2}, "cgmForceAdvertise", "cgmForceReading", and the Air's "air..." commands.
  * Returns NULL, or what was wrong. */
 const char *cgm_app_command(const char *body)
 {
@@ -525,6 +525,16 @@ const char *cgm_app_command(const char *body)
             return "minutes is 5 to 240";
         }
         LOCKED(cgm_exercise(&cgm, (uint16_t)a));
+    } else if (strcmp(cmd, "cgmAnubis") == 0) {
+        if (!json_number(body, "on", &a)) {
+            return "want {\"on\": true|false}";
+        }
+        LOCKED(cgm_set_anubis(&cgm, a != 0));
+    } else if (strcmp(cmd, "cgmBattery") == 0) {
+        if (!json_number(body, "level", &a) || a < 0 || a > 2) {
+            return "level is 0 (normal), 1 (low) or 2 (very low)";
+        }
+        LOCKED(cgm_set_battery(&cgm, (cgm_battery_t)a));
     } else if (strcmp(cmd, "cgmForceAdvertise") == 0) {
         LOCKED(cgm_force_advertise(&cgm));
     } else if (strcmp(cmd, "cgmForceReading") == 0) {

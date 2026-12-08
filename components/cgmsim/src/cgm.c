@@ -23,6 +23,11 @@
 #include "person.h"
 
 #define G6_WARMUP (2 * 3600)
+#define G6_WARMUP_ANUBIS (50 * 60) /* G6SensorKit: Anubis warms up in 50 minutes */
+#define G6_LIFE_DAYS 90            /* what the version reply reports: stock 90, Anubis 180 */
+#define G6_LIFE_DAYS_ANUBIS 180
+#define SLOT_ANUBIS 0x03           /* only an Anubis transmitter takes it; served as the receiver's */
+#define G6_LOW_STATUS 0x81         /* the status byte of a low battery */
 #define G6_SESSION (10 * 86400)
 #define G7_WARMUP (27 * 60)
 #define G7_SESSION (10 * 86400 + 12 * 3600) /* 10 days, and the 12-hour grace period */
@@ -189,6 +194,11 @@ uint8_t cgm_current_state(const cgm_state_t *st, int64_t now)
 
 /* ---- messages ---------------------------------------------------------------- */
 
+static int64_t g6_warmup(const cgm_state_t *st)
+{
+    return st->anubis ? G6_WARMUP_ANUBIS : G6_WARMUP;
+}
+
 static uint32_t tx_time(const cgm_state_t *st, int64_t t)
 {
     return t > st->activated ? (uint32_t)(t - st->activated) : 0;
@@ -199,17 +209,35 @@ size_t cgm_g6_time_msg(const cgm_state_t *st, int64_t now, uint8_t out[16])
     /* 25 status current(4) sessionStart(4) 01000000 crc */
     memset(out, 0, 16);
     out[0] = 0x25;
+    out[1] = st->battery ? G6_LOW_STATUS : 0;
     put32(out + 2, tx_time(st, now));
     put32(out + 6, st->session_start ? tx_time(st, st->session_start) : 0xffffffff);
     out[10] = 0x01;
     return with_crc(out, 14);
 }
 
+size_t cgm_g6_battery_msg(const cgm_state_t *st, int64_t now, uint8_t out[12])
+{
+    /* 23 status voltageA(2) voltageB(2) resistance(2) runtime temperature crc, the
+     * voltages in hundredths of a volt (G6SensorKit's sample: 23003c012f01cd021f24). */
+    static const uint16_t va[] = {316, 300, 290}, vb[] = {303, 275, 270};
+    int lv = st->battery > CGM_BATTERY_VERY_LOW ? CGM_BATTERY_VERY_LOW : st->battery;
+    int64_t days = now > st->activated ? (now - st->activated) / 86400 : 0;
+    out[0] = 0x23;
+    out[1] = lv ? G6_LOW_STATUS : 0;
+    put16(out + 2, va[lv]);
+    put16(out + 4, vb[lv]);
+    put16(out + 6, 717);
+    out[8] = (uint8_t)(days > 255 ? 255 : days);
+    out[9] = 36; /* degrees C */
+    return with_crc(out, 10);
+}
+
 size_t cgm_g6_glucose_msg(const cgm_state_t *st, const cgm_reading_t *r, uint8_t opcode, uint8_t out[16])
 {
     /* 31|4f status seq(4) timestamp(4) glucose(2) state trend crc */
     out[0] = opcode;
-    out[1] = 0;
+    out[1] = st->battery ? G6_LOW_STATUS : 0;
     put32(out + 2, r->seq);
     put32(out + 6, tx_time(st, r->t));
     put16(out + 10, r->glucose);
@@ -589,7 +617,7 @@ static void g6_control(cgm_t *c, const uint8_t *p, size_t n, int64_t now)
         if (n >= 5) {
             uint32_t start = get32(p + 1);
             st->session_start = st->activated + start;
-            st->warmup_done = st->session_start + G6_WARMUP;
+            st->warmup_done = st->session_start + g6_warmup(st);
             st->forced_state = 0;
             save(c);
             logf_(c, "sensor session started");
@@ -631,10 +659,14 @@ static void g6_control(cgm_t *c, const uint8_t *p, size_t n, int64_t now)
         m[1] = 0x00;
         send(c, CGM_CHR_CONTROL, m, with_crc(m, 2));
         break;
-    case 0x4a: { /* version: firmware 1.6.5.25, expiry 112 days */
+    case 0x22: /* battery status */
+        send(c, CGM_CHR_CONTROL, m, cgm_g6_battery_msg(st, now, m));
+        break;
+    case 0x4a: { /* version: firmware 1.6.5.25, expiry 90 days (Anubis 180) */
         static const uint8_t tmpl[17] = {0x4b, 0x00, 0x01, 0x06, 0x05, 0x19, 0xdf, 0x29, 0x00,
                                          0x00, 0x51, 0x00, 0x03, 0x70, 0x00, 0xf0, 0x00};
         memcpy(m, tmpl, 17);
+        put16(m + 13, st->anubis ? G6_LIFE_DAYS_ANUBIS : G6_LIFE_DAYS);
         send(c, CGM_CHR_CONTROL, m, with_crc(m, 17));
         break;
     }
@@ -657,7 +689,7 @@ void cgm_on_write(cgm_t *c, cgm_chr_t chr, const uint8_t *p, size_t n)
     if (chr == CGM_CHR_AUTH) {
         if (p[0] == 0x01 && n >= 9 && c->st.kind == CGM_G6) {
             /* AuthRequestTx: 01 token(8) slot. Answer 03 hash(token) challenge. */
-            c->slot = n >= 10 && p[9] == SLOT_RX ? SLOT_RX : SLOT_APP;
+            c->slot = n >= 10 && (p[9] == SLOT_RX || (p[9] == SLOT_ANUBIS && c->st.anubis)) ? SLOT_RX : SLOT_APP;
             c->slot_named = true;
             c->prev_delivered = c->slot == SLOT_RX ? c->st.delivered_rx : c->st.delivered;
             const cgm_reading_t *r = latest(c);
@@ -786,6 +818,29 @@ void cgm_set_signal_loss(cgm_t *c, bool on)
     }
 }
 
+void cgm_set_anubis(cgm_t *c, bool on)
+{
+    cgm_state_t *st = &c->st;
+    int64_t now = c->io->now(c->io->ctx);
+    st->anubis = on;
+    /* A warm-up under way takes the new length; one already over stays over. */
+    if (st->kind == CGM_G6 && st->session_start && now < st->warmup_done) {
+        st->warmup_done = st->session_start + g6_warmup(st);
+    }
+    save(c);
+    if (c->connected) {
+        c->io->disconnect(c->io->ctx); /* the app reads the version again */
+    }
+    logf_(c, "transmitter is now %s", on ? "an Anubis (180 days, 50-minute warm-up)" : "stock (90 days, 2-hour warm-up)");
+}
+
+void cgm_set_battery(cgm_t *c, cgm_battery_t level)
+{
+    c->st.battery = (uint8_t)level;
+    save(c);
+    logf_(c, "battery set to %s", level == CGM_BATTERY_NORMAL ? "normal" : level == CGM_BATTERY_LOW ? "low" : "very low");
+}
+
 void cgm_skip_warmup(cgm_t *c)
 {
     cgm_state_t *st = &c->st;
@@ -827,6 +882,11 @@ void cgm_new_sensor(cgm_t *c, cgm_kind_t kind, const char *id)
     fresh.icr = c->st.icr;
     fresh.basal_need = c->st.basal_need;
     fresh.person = c->st.person;
+    fresh.anubis = c->st.anubis;
+    fresh.battery = c->st.battery;
+    if (kind == CGM_G6) {
+        fresh.warmup_done = fresh.session_start + g6_warmup(&fresh);
+    }
     c->st = fresh;
     save(c);
     char name[16];
@@ -903,10 +963,10 @@ size_t cgm_status_json(cgm_t *c, char *out, size_t cap)
     int64_t next_t = person ? person_next_meal(c, now, &next_g, &next_f) : 0;
     int64_t last_t = person ? person_last_meal(c, now, &last_g, &last_f) : 0;
     int k = snprintf(out + n, cap - n,
-                     ",\"pattern\":%u,\"insulinSource\":%u,\"isf\":%u,\"icr\":%u,\"basalNeed\":%u,"
+                     ",\"anubis\":%s,\"battery\":%u,\"pattern\":%u,\"insulinSource\":%u,\"isf\":%u,\"icr\":%u,\"basalNeed\":%u,"
                      "\"trueGlucose\":%d,\"iob\":%.2f,\"iobBasal\":%.2f,\"nextMeal\":%lld,\"nextMealGrams\":%u,\"nextFood\":\"%s\","
                      "\"lastMeal\":%lld,\"lastMealGrams\":%u,\"lastFood\":\"%s\"",
-                     st->pattern, st->insulin_source, st->isf, st->icr, st->basal_need,
+                     st->anubis ? "true" : "false", st->battery, st->pattern, st->insulin_source, st->isf, st->icr, st->basal_need,
                      person ? cgm_person_glucose(c) : 0, person ? (double)person_insulin_acting(c) : 0.0, person ? (double)person_insulin_basal(c) : 0.0,
                      (long long)next_t, next_g, next_t ? cgm_food_name(next_f) : "", (long long)last_t, last_g,
                      last_t ? cgm_food_name(last_f) : "");

@@ -240,6 +240,9 @@
       </div>
       <div class="actions">
         <button id="cgmSkip">Skip warm-up</button>
+        <label style="display:flex;gap:8px;align-items:center;margin:0;font-size:14px;color:var(--fg)"><input type="checkbox" id="cgmAnubis"> G6 Anubis (180 days, 50-minute warm-up)</label>
+        <label style="display:flex;gap:8px;align-items:center;margin:0;font-size:14px;color:var(--fg)">G6 battery
+          <select id="cgmBattery"><option value="0">Normal (3.16 / 3.03 V)</option><option value="1">Low (3.00 / 2.75 V)</option><option value="2">Very low (2.90 / 2.70 V)</option></select></label>
         <button id="cgmAdv">Advertise now</button>
         <button id="cgmSend">Send reading now</button>
         <label style="display:flex;gap:8px;align-items:center;margin:0;font-size:14px;color:var(--fg)"><input type="checkbox" id="cgmLoss"> Signal loss (readings missed, backfilled later)</label>
@@ -482,6 +485,8 @@ $('g7New').onclick = ()=>{ if(!sure('Start a new G7 sensor? It makes a new pairi
   cgmSend({command:'cgmNew', kind:7, id:''}, 'Started a G7'); };
 $('cgmStateSet').onclick = ()=>{ cgmEdited.cgmStateIn=false; cgmSend({command:'cgmState', state:+$('cgmStateIn').value}, 'State set'); };
 $('cgmSkip').onclick = ()=>cgmSend({command:'cgmSkipWarmup'}, 'Warm-up skipped');
+$('cgmAnubis').onchange = ()=>cgmSend({command:'cgmAnubis', on:$('cgmAnubis').checked}, $('cgmAnubis').checked ? 'Anubis transmitter' : 'Stock transmitter');
+$('cgmBattery').onchange = ()=>cgmSend({command:'cgmBattery', level:+$('cgmBattery').value}, 'Battery set');
 $('cgmAdv').onclick = ()=>cgmSend({command:'cgmForceAdvertise'}, 'Advertising for a minute');
 $('cgmSend').onclick = ()=>cgmSend({command:'cgmForceReading'}, 'Sent a random reading');
 $('cgmLoss').onchange = ()=>cgmSend({command:'cgmSignalLoss', on:$('cgmLoss').checked}, $('cgmLoss').checked ? 'Signal lost' : 'Signal back');
@@ -551,6 +556,8 @@ function showCgm(c){
   $('cgmLink').textContent = kind===10 && c.air ? (c.air.conns ? c.air.conns+' central(s) connected' : c.signalLoss ? 'signal loss: not advertising' : 'advertising') : c.connected ? 'phone connected' : c.signalLoss ? 'signal loss: not advertising' : c.advertising ? 'advertising' : 'waiting for the next reading';
   if(!cgmEdited.cgmStateIn) $('cgmStateIn').value = String(c.forcedState);
   $('cgmLoss').checked = c.signalLoss;
+  $('cgmAnubis').checked = !!c.anubis;
+  if(document.activeElement!==$('cgmBattery')) $('cgmBattery').value = String(c.battery||0);
   showPerson(c);
 }
 /* The arrow a Dexcom shows for a rate of change (mg/dL a minute), and its name. */
