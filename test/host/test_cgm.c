@@ -813,6 +813,84 @@ static void test_g6_passive_reconnect_loop(void)
     CHECK(!fk.advertising && links <= 2);
 }
 
+/* ---- iOS shares one link between the apps on a phone ------------------------------- */
+
+static int count(cgm_chr_t chr, uint8_t op)
+{
+    int n = 0;
+    for (int i = 0; i < fk.n_sent; i++) {
+        n += fk.sent[i].chr == chr && fk.sent[i].n && fk.sent[i].p[0] == op;
+    }
+    return n;
+}
+
+static void g6_ready(cgm_t *c)
+{
+    cgm_state_t st;
+    memset(&fk, 0, sizeof fk);
+    fk.now = 1800000000;
+    cgm_state_fresh(&st, CGM_G6, "8G1234", fk.now);
+    cgm_init(c, &st, &fio);
+    cgm_skip_warmup(c);
+    run(c, CGM_READING_INTERVAL);
+    connect(c);
+    clear_sent();
+}
+
+/* Passive CGMBLEKit alone: the simulator plays the Dexcom app, a moment later. */
+static void test_g6_lone_passive(void)
+{
+    static cgm_t c;
+    g6_ready(&c);
+    cgm_on_subscribe(&c, CGM_CHR_AUTH, true);
+    CHECK(count(CGM_CHR_AUTH, 0x05) == 0); /* an app may still log in itself */
+    run(&c, 2);
+    CHECK(fk.n_sent == 1);
+    CHECK_BYTES(fk.sent[0].p, fk.sent[0].n, AUTH_OK, 3);
+    cgm_on_subscribe(&c, CGM_CHR_CONTROL, true);
+    int t = find(CGM_CHR_CONTROL, 0x25, 0), g = find(CGM_CHR_CONTROL, 0x4f, 0);
+    CHECK(t > 0 && g > t);
+    run(&c, 5);
+    CHECK(count(CGM_CHR_AUTH, 0x05) == 1);
+}
+
+/* xDrip (primary) logs in while Trio's CGMBLEKit (passive) watches the same
+ * link: every answer is a notification both see, and the simulator adds no
+ * 05 of its own. Trio subscribes to control on xDrip's 05, then sees the
+ * glucose and time that xDrip asks for. */
+static void test_g6_xdrip_with_observer(void)
+{
+    static cgm_t c;
+    g6_ready(&c);
+    cgm_on_subscribe(&c, CGM_CHR_AUTH, true); /* the first app's subscribe; the second's is not seen */
+    uint8_t tok[10] = {0x01, 1, 2, 3, 4, 5, 6, 7, 8, 0x02};
+    cgm_on_write(&c, CGM_CHR_AUTH, tok, sizeof tok);
+    int a = find(CGM_CHR_AUTH, 0x03, 0);
+    CHECK(a >= 0 && fk.sent[a].n == 17);
+    if (a < 0) {
+        return;
+    }
+    uint8_t want[8], ch[9] = {0x04};
+    cgm_g6_hash("8G1234", tok + 1, want);
+    CHECK_BYTES(fk.sent[a].p + 1, 8, want, 8);
+    cgm_g6_hash("8G1234", fk.sent[a].p + 9, ch + 1);
+    cgm_on_write(&c, CGM_CHR_AUTH, ch, sizeof ch);
+    int ok = find(CGM_CHR_AUTH, 0x05, 0);
+    CHECK(ok > a);
+    if (ok < 0) {
+        return;
+    }
+    CHECK_BYTES(fk.sent[ok].p, fk.sent[ok].n, AUTH_OK, 3);
+    cgm_on_subscribe(&c, CGM_CHR_CONTROL, true);
+    CHECK(count(CGM_CHR_CONTROL, 0x4f) == 0); /* the app asks for itself */
+    send_cmd(&c, (const uint8_t *)"\x30", 1);
+    send_cmd(&c, (const uint8_t *)"\x24", 1);
+    CHECK(count(CGM_CHR_CONTROL, 0x31) == 1 && count(CGM_CHR_CONTROL, 0x25) == 1);
+    run(&c, 3);
+    CHECK(count(CGM_CHR_AUTH, 0x05) == 1);
+    CHECK(c.st.delivered == c.st.hist[c.st.n_hist - 1].seq);
+}
+
 void test_cgm_all(void)
 {
     test_formats();
@@ -823,6 +901,8 @@ void test_cgm_all(void)
     test_g6_force();
     test_g6_bounce_loop();
     test_g6_passive_reconnect_loop();
+    test_g6_lone_passive();
+    test_g6_xdrip_with_observer();
     test_g6_battery_anubis();
     test_status();
     test_person();

@@ -44,6 +44,10 @@
 #define SLOT_RX 0x01
 #define SLOT_APP 0x02
 #define RX_GRACE 10 /* seconds of advertising for the receiver slot after a link ends */
+/* G6: how long after the auth subscribe an app may start its own login
+ * (AuthRequestTx) before the simulator plays the Dexcom app and sends 05.
+ * xDrip sends it at once; passive CGMBLEKit never does. */
+#define AUTH_WAIT 2
 #define NO_TREND 0x7f
 
 static const char ID_CHARS[] = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -403,6 +407,12 @@ void cgm_tick(cgm_t *c)
     const cgm_reading_t *r = latest(c);
     bool app_due = r && r->seq != st->delivered;
     bool rx_due = r && st->kind == CGM_G6 && r->seq != st->delivered_rx && now < c->rx_until;
+    if (c->connected && c->auth_push_at && now >= c->auth_push_at) {
+        /* No app logged in: what a phone sees once the Dexcom app has, bonded. */
+        static const uint8_t ok[3] = {0x05, 0x01, 0x01};
+        c->auth_push_at = 0;
+        send(c, CGM_CHR_AUTH, ok, sizeof ok);
+    }
     if (!c->connected) {
         advertise(c, ((app_due || rx_due) && !st->signal_loss && now < c->window_end) || now < c->force_until);
     } else if ((c->sent_glucose && now - c->last_activity >= IDLE_END) || now - c->connected_at >= CONN_MAX) {
@@ -424,6 +434,8 @@ void cgm_on_connect(cgm_t *c)
     c->slot_named = false;
     c->bounced = false;
     c->fresh = false;
+    c->auth_sub = false;
+    c->auth_push_at = 0;
     c->pushed_seq = 0;
     c->prev_delivered = c->st.delivered;
     logf_(c, "phone connected");
@@ -566,11 +578,21 @@ void cgm_on_subscribe(cgm_t *c, cgm_chr_t chr, bool on)
 {
     logf_(c, "%s chr %d", on ? "subscribe" : "unsubscribe", (int)chr);
     c->last_activity = c->io->now(c->io->ctx);
+    if (chr == CGM_CHR_AUTH) {
+        c->auth_sub = on;
+    }
     if (!on) {
         return;
     }
     switch (chr) {
     case CGM_CHR_AUTH: {
+        if (c->st.kind == CGM_G6 && !c->slot_named) {
+            /* An app may log in itself (xDrip): its own 05 then goes to every
+             * app on the link. iOS shares one link between the apps and
+             * subscribes only once, so this is the only subscribe we see. */
+            c->auth_push_at = c->io->now(c->io->ctx) + AUTH_WAIT;
+            break;
+        }
         /* What a phone sees once the Dexcom app has logged in, bonded. */
         static const uint8_t ok[3] = {0x05, 0x01, 0x01};
         send(c, CGM_CHR_AUTH, ok, sizeof ok);
@@ -702,6 +724,7 @@ void cgm_on_write(cgm_t *c, cgm_chr_t chr, const uint8_t *p, size_t n)
             /* AuthRequestTx: 01 token(8) slot. Answer 03 hash(token) challenge. */
             c->slot = n >= 10 && (p[9] == SLOT_RX || (p[9] == SLOT_ANUBIS && c->st.anubis)) ? SLOT_RX : SLOT_APP;
             c->slot_named = true;
+            c->auth_push_at = 0; /* this app logs in itself */
             c->prev_delivered = c->slot == SLOT_RX ? c->st.delivered_rx : c->st.delivered;
             const cgm_reading_t *r = latest(c);
             if (r && r->seq == c->prev_delivered && c->io->now(c->io->ctx) < c->window_end) {
@@ -725,6 +748,10 @@ void cgm_on_write(cgm_t *c, cgm_chr_t chr, const uint8_t *p, size_t n)
             dash_random(c->challenge, 8);
             memcpy(c->auth_value + 9, c->challenge, 8);
             c->auth_len = 17;
+            /* Read (CGMBLEKit active mode) or notified (xDrip, which waits for it). */
+            if (c->auth_sub) {
+                send(c, CGM_CHR_AUTH, c->auth_value, c->auth_len);
+            }
         } else if (p[0] == 0x04 && n >= 9 && c->auth_len == 17) {
             /* AuthChallengeTx: 04 hash(challenge). */
             uint8_t want[8];
@@ -735,6 +762,11 @@ void cgm_on_write(cgm_t *c, cgm_chr_t chr, const uint8_t *p, size_t n)
             c->auth_value[2] = c->authed ? 0x01 : 0x02; /* bonded: no Bluetooth pairing is asked for */
             c->auth_len = 3;
             logf_(c, "app %s the G6 login", c->authed ? "passed" : "failed");
+            /* Notified, as a real G6 does: an app observing the link (passive
+             * CGMBLEKit) waits for this 05 before it subscribes to control. */
+            if (c->auth_sub) {
+                send(c, CGM_CHR_AUTH, c->auth_value, c->auth_len);
+            }
         }
         /* 06 keep-alive and 07 bond request need no answer. */
         return;

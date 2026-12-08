@@ -173,6 +173,8 @@ typedef struct {
     int bounces;              /* G6: links hung up on this reading for already having it */
     bool bounced;             /* G6: we hung up because this slot already had the reading */
     bool fresh;               /* G6: this link gave a slot a reading it did not have */
+    bool auth_sub;            /* the link is subscribed to the auth characteristic */
+    int64_t auth_push_at;     /* G6: when to send the Dexcom app's 05 ourselves, if no app logs in (0 none) */
     bool slot_named;          /* G6: this connection's AuthRequestTx said its slot */
     uint32_t pushed_seq;      /* the reading pushed on subscribe before a login (0 none):
                                * counted for the slot it then logs in to, else the app's */
