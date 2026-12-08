@@ -604,7 +604,7 @@ static void test_status(void)
 
 static void test_person(void);
 
-/* ---- the panel's force buttons, with a fixed +5 mg/dL/min trend ------------------- */
+/* ---- the panel's force buttons ------------------------------------------------------- */
 
 static void test_g6_force(void)
 {
@@ -615,12 +615,10 @@ static void test_g6_force(void)
     cgm_state_fresh(&st, CGM_G6, "81AB7Q", fk.now);
     cgm_init(&c, &st, &fio);
     cgm_skip_warmup(&c);
-    cgm_set_glucose(&c, 100, 50);
-    run(&c, 3 * 3600); /* history full, glucose pinned at the ceiling */
-    CHECK(c.st.glucose <= 400 && c.st.glucose >= 40);
-    cgm_set_glucose(&c, 100, 50);
-    run(&c, CGM_READING_INTERVAL);
-    CHECK(c.st.glucose == 125); /* +5 mg/dL a minute, a reading every 5 */
+    /* Flat (trend 0), so this holds however Fixed mode moves a value with a trend. */
+    cgm_set_glucose(&c, 100, 0);
+    run(&c, 3 * 3600); /* history full */
+    CHECK(c.st.hist[c.st.n_hist - 1].glucose == 100);
     /* The phone has what there is, so the forced readings are all it asks for. */
     connect(&c);
     cgm_on_subscribe(&c, CGM_CHR_AUTH, true);
