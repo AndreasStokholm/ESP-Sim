@@ -172,6 +172,7 @@ typedef struct {
     uint8_t slot;             /* G6: 0x01 receiver, 0x02 phone app (also a passive client) */
     int bounces;              /* G6: links hung up on this reading for already having it */
     bool bounced;             /* G6: we hung up because this slot already had the reading */
+    bool fresh;               /* G6: this link gave a slot a reading it did not have */
     bool slot_named;          /* G6: this connection's AuthRequestTx said its slot */
     uint32_t pushed_seq;      /* the reading pushed on subscribe before a login (0 none):
                                * counted for the slot it then logs in to, else the app's */

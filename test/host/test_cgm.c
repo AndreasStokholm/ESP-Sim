@@ -765,7 +765,7 @@ static void test_g6_bounce_loop(void)
     cgm_on_disconnect(&c);
     /* ...and reconnects every 2 s, as xDrip does, with no receiver around. */
     int bounces = 0;
-    for (int i = 0; i < 30 && fk.advertising; i++) {
+    for (int i = 0; i < 30; i++) {
         run(&c, 2);
         if (!fk.advertising) {
             break;
@@ -778,6 +778,41 @@ static void test_g6_bounce_loop(void)
     CHECK(!fk.advertising && bounces <= 2); /* two bounces, then no more waiting for a receiver */
 }
 
+/* xDrip on the board (2026-12): after its login it came back every ~2 s with no
+ * login, took the pushed reading again and hung up; each link renewed the
+ * receiver's grace, so the G6 advertised the whole window. */
+static void test_g6_passive_reconnect_loop(void)
+{
+    static cgm_t c;
+    cgm_state_t st;
+    memset(&fk, 0, sizeof fk);
+    fk.now = 1800000000;
+    cgm_state_fresh(&st, CGM_G6, "8G1234", fk.now);
+    cgm_init(&c, &st, &fio);
+    cgm_skip_warmup(&c);
+    run(&c, CGM_READING_INTERVAL);
+    CHECK(fk.advertising);
+    connect(&c);
+    cgm_on_subscribe(&c, CGM_CHR_AUTH, true);
+    cgm_on_subscribe(&c, CGM_CHR_CONTROL, true);
+    CHECK(login(&c, "8G1234", 0x02));
+    cgm_on_disconnect(&c);
+    int links = 0;
+    for (int i = 0; i < 30; i++) {
+        run(&c, 1);
+        if (!fk.advertising) {
+            break;
+        }
+        connect(&c);
+        cgm_on_subscribe(&c, CGM_CHR_AUTH, true);
+        cgm_on_subscribe(&c, CGM_CHR_CONTROL, true);
+        run(&c, 1);
+        cgm_on_disconnect(&c); /* the phone hangs up: 0x213 */
+        links++;
+    }
+    CHECK(!fk.advertising && links <= 2);
+}
+
 void test_cgm_all(void)
 {
     test_formats();
@@ -787,6 +822,7 @@ void test_cgm_all(void)
     test_g6_slots();
     test_g6_force();
     test_g6_bounce_loop();
+    test_g6_passive_reconnect_loop();
     test_g6_battery_anubis();
     test_status();
     test_person();

@@ -423,6 +423,7 @@ void cgm_on_connect(cgm_t *c)
     c->slot = SLOT_APP; /* until an AuthRequestTx names another */
     c->slot_named = false;
     c->bounced = false;
+    c->fresh = false;
     c->pushed_seq = 0;
     c->prev_delivered = c->st.delivered;
     logf_(c, "phone connected");
@@ -443,10 +444,16 @@ void cgm_on_disconnect(cgm_t *c)
     c->pushed_seq = 0;
     if (c->st.kind == CGM_G6) {
         /* The receiver slot gets a short chance now, if it has not had the reading. */
-        int64_t until = c->io->now(c->io->ctx) + RX_GRACE;
-        /* After a bounce it may only shorten: an app that reconnects at once
-         * would otherwise renew it for ever. */
-        if (c->rx_until > until || (c->slot == SLOT_APP && !c->bounced)) {
+        int64_t now = c->io->now(c->io->ctx);
+        int64_t until = now + RX_GRACE;
+        /* A link that gave no slot anything new (a bounce, or xDrip coming
+         * back without a login for the reading it already has) may only
+         * shorten it: an app that reconnects at once would otherwise renew it
+         * for ever. Two such links and the receiver is not waited for. */
+        if (!c->fresh && !c->bounced && ++c->bounces >= 2) {
+            c->rx_until = now;
+        }
+        if (c->rx_until > until || (c->slot == SLOT_APP && c->fresh)) {
             c->rx_until = until;
         }
     }
@@ -459,6 +466,7 @@ static void delivered(cgm_t *c, const cgm_reading_t *r)
     uint32_t *d = c->slot == SLOT_RX ? &c->st.delivered_rx : &c->st.delivered;
     if (*d != r->seq) {
         *d = r->seq;
+        c->fresh = true;
         save(c);
     }
 }
