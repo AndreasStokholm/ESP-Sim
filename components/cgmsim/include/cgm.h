@@ -164,6 +164,7 @@ typedef struct {
     int64_t connected_at, last_activity;
     uint32_t prev_delivered;  /* this connection's slot's last reading when it began */
     uint8_t slot;             /* G6: 0x01 receiver, 0x02 phone app (also a passive client) */
+    bool bounced;             /* G6: we hung up because this slot already had the reading */
     bool slot_named;          /* G6: this connection's AuthRequestTx said its slot */
     uint32_t pushed_seq;      /* the reading pushed on subscribe before a login (0 none):
                                * counted for the slot it then logs in to, else the app's */

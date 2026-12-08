@@ -640,6 +640,37 @@ static void test_g6_force(void)
     }
 }
 
+/* ---- an app that reconnects at once must not keep a G6 advertising for ever ---------- */
+
+static void test_g6_bounce_loop(void)
+{
+    static cgm_t c;
+    cgm_state_t st;
+    memset(&fk, 0, sizeof fk);
+    fk.now = 1800000000;
+    cgm_state_fresh(&st, CGM_G6, "8G1234", fk.now);
+    cgm_init(&c, &st, &fio);
+    cgm_skip_warmup(&c);
+    run(&c, CGM_READING_INTERVAL);
+    CHECK(fk.advertising);
+    connect(&c);
+    CHECK(login(&c, "8G1234", 0x02) && read_glucose(&c)); /* xDrip has this reading */
+    cgm_on_disconnect(&c);
+    /* ...and reconnects every 2 s, as xDrip does, with no receiver around. */
+    int bounces = 0;
+    for (int i = 0; i < 30 && fk.advertising; i++) {
+        run(&c, 2);
+        if (!fk.advertising) {
+            break;
+        }
+        connect(&c);
+        CHECK(!login(&c, "8G1234", 0x02));
+        cgm_on_disconnect(&c);
+        bounces++;
+    }
+    CHECK(!fk.advertising && bounces <= 6); /* the receiver's 10 s grace, not the whole window */
+}
+
 void test_cgm_all(void)
 {
     test_formats();
@@ -648,6 +679,7 @@ void test_cgm_all(void)
     test_g6_active();
     test_g6_slots();
     test_g6_force();
+    test_g6_bounce_loop();
     test_status();
     test_person();
 }

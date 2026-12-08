@@ -392,6 +392,7 @@ void cgm_on_connect(cgm_t *c)
     c->connected_at = c->last_activity = now;
     c->slot = SLOT_APP; /* until an AuthRequestTx names another */
     c->slot_named = false;
+    c->bounced = false;
     c->pushed_seq = 0;
     c->prev_delivered = c->st.delivered;
     logf_(c, "phone connected");
@@ -413,7 +414,9 @@ void cgm_on_disconnect(cgm_t *c)
     if (c->st.kind == CGM_G6) {
         /* The receiver slot gets a short chance now, if it has not had the reading. */
         int64_t until = c->io->now(c->io->ctx) + RX_GRACE;
-        if (c->rx_until > until || c->slot == SLOT_APP) {
+        /* After a bounce it may only shorten: an app that reconnects at once
+         * would otherwise renew it for ever. */
+        if (c->rx_until > until || (c->slot == SLOT_APP && !c->bounced)) {
             c->rx_until = until;
         }
     }
@@ -661,6 +664,7 @@ void cgm_on_write(cgm_t *c, cgm_chr_t chr, const uint8_t *p, size_t n)
                 /* This slot already has this window's reading: the other's turn. */
                 logf_(c, "slot %u already has reading %u: hanging up", (unsigned)c->slot, (unsigned)r->seq);
                 c->pushed_seq = 0;
+                c->bounced = true;
                 c->io->disconnect(c->io->ctx);
                 return;
             }
