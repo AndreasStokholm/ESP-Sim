@@ -258,7 +258,7 @@
         <button id="cgmAdv">Advertise now</button>
         <button id="cgmSend">Send reading now</button>
       </div>
-      <div class="muted" style="margin-top:8px">Signal loss stops advertising: readings are missed and backfilled later. Advertise now opens a one-minute window even if nothing is due. Send reading now makes a reading with a random glucose, 40 to 400, and offers it.</div>
+      <div class="muted" style="margin-top:8px">Signal loss stops advertising: readings are missed and backfilled later.<span id="cgmDexDebugNote"> Advertise now opens a one-minute window even if nothing is due. Send reading now makes a reading with a random glucose, 40 to 400, and offers it.</span></div>
     </div>
   </section>
 
@@ -553,6 +553,8 @@ function showCgm(c){
   $('g6Box').hidden = kind!==6;
   $('g7Box').hidden = kind!==7;
   $('airBox').hidden = kind!==10;
+  /* The Air's radio is air.c's: advertising and sending a reading on demand are the Dexcoms' only. */
+  ['cgmAdv', 'cgmSend', 'cgmDexDebugNote'].forEach(id=>{ $(id).hidden = kind===10; });
   if(kind===10 && c.air) showAir(c.air, now);
   if(kind===6 && document.activeElement!==$('g6Id') && !$('g6Id').value) $('g6Id').value = c.id || '';
   if(kind===7) $('g7Pair').textContent = (c.name||'—')+(c.id? ', code '+c.id : '');
