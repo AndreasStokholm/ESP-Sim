@@ -524,6 +524,47 @@ static void push_glucose(cgm_t *c)
     delivered(c, r);
 }
 
+/* G6: the readings first..last (none if first < 0) as a 4-byte header and
+ * 8-byte records, cut into 20-byte frames that start with their number and
+ * the backfill's id; then 0x51 on control with the window, length and CRC. */
+static void g6_backfill(cgm_t *c, int first, int last, uint8_t id, uint32_t start, uint32_t end)
+{
+    const cgm_state_t *st = &c->st;
+    /* Static: this runs on the BLE host task, whose 4 KB stack a ~650-byte
+     * pair of buffers overflows. Callers hold the CGM's mutex. */
+    static uint8_t buf[4 + 8 * CGM_HISTORY];
+    static uint8_t frames[sizeof buf + 2 * 32];
+    size_t total = 0;
+    if (first >= 0) {
+        memset(buf, 0, sizeof buf);
+        size_t n = 4;
+        for (int i = first; i <= last; i++) {
+            const cgm_reading_t *h = &st->hist[i];
+            put32(buf + n, tx_time(st, h->t));
+            put16(buf + n + 4, h->glucose);
+            buf[n + 6] = h->state;
+            buf[n + 7] = (uint8_t)h->trend;
+            n += 8;
+        }
+        uint8_t frame_no = 1;
+        for (size_t off = 0; off < n; off += 18) {
+            size_t k = n - off < 18 ? n - off : 18;
+            uint8_t *f = frames + total;
+            f[0] = frame_no++;
+            f[1] = id;
+            memcpy(f + 2, buf + off, k);
+            send(c, CGM_CHR_BACKFILL, f, k + 2);
+            total += k + 2;
+        }
+    }
+    uint8_t m[20] = {0x51, 0x00, 0x01, id};
+    put32(m + 4, start);
+    put32(m + 8, end);
+    put32(m + 12, (uint32_t)total);
+    put16(m + 16, cgm_crc16(frames, total));
+    send(c, CGM_CHR_CONTROL, m, with_crc(m, 18));
+}
+
 /* The readings the phone missed, before the one it was just sent. */
 static void send_backfill(cgm_t *c)
 {
@@ -554,39 +595,31 @@ static void send_backfill(cgm_t *c)
         send(c, CGM_CHR_CONTROL, done, sizeof done);
         return;
     }
-    /* G6: a 4-byte header and 8-byte records, cut into 20-byte frames that
-     * start with their number and the backfill's id; then 0x51 on control. */
-    /* Static: this runs on the BLE host task, whose 4 KB stack a ~650-byte
-     * pair of buffers overflows. Callers hold the CGM's mutex. */
-    static uint8_t buf[4 + 8 * CGM_HISTORY];
-    memset(buf, 0, sizeof buf);
-    size_t n = 4;
-    for (int i = first; i <= last; i++) {
-        const cgm_reading_t *h = &st->hist[i];
-        put32(buf + n, tx_time(st, h->t));
-        put16(buf + n + 4, h->glucose);
-        buf[n + 6] = h->state;
-        buf[n + 7] = (uint8_t)h->trend;
-        n += 8;
+    g6_backfill(c, first, last, 0, tx_time(st, st->hist[first].t), tx_time(st, st->hist[last].t));
+}
+
+/* G6 0x50, an app's own backfill request (active mode):
+ * 50 b1 b2 id start(4) end(4) length(4) crc(2), in transmitter time. Answers
+ * with every stored reading in [start, end], or an empty 0x51. */
+static void g6_backfill_request(cgm_t *c, const uint8_t *p, size_t n)
+{
+    if (n < 12) {
+        return;
     }
-    static uint8_t frames[sizeof buf + 2 * 32];
-    size_t total = 0;
-    uint8_t frame_no = 1;
-    for (size_t off = 0; off < n; off += 18) {
-        size_t k = n - off < 18 ? n - off : 18;
-        uint8_t *f = frames + total;
-        f[0] = frame_no++;
-        f[1] = 0; /* the backfill's id */
-        memcpy(f + 2, buf + off, k);
-        send(c, CGM_CHR_BACKFILL, f, k + 2);
-        total += k + 2;
+    const cgm_state_t *st = &c->st;
+    uint32_t start = get32(p + 4), end = get32(p + 8);
+    int first = -1, last = -1;
+    for (int i = 0; i < st->n_hist; i++) {
+        uint32_t t = tx_time(st, st->hist[i].t);
+        if (t >= start && t <= end) {
+            if (first < 0) {
+                first = i;
+            }
+            last = i;
+        }
     }
-    uint8_t m[20] = {0x51, 0x00, 0x01, 0x00};
-    put32(m + 4, tx_time(st, st->hist[first].t));
-    put32(m + 8, tx_time(st, st->hist[last].t));
-    put32(m + 12, (uint32_t)total);
-    put16(m + 16, cgm_crc16(frames, total));
-    send(c, CGM_CHR_CONTROL, m, with_crc(m, 18));
+    logf_(c, "backfill request: %d readings", first < 0 ? 0 : last - first + 1);
+    g6_backfill(c, first, last, p[3], start, end);
 }
 
 void cgm_on_subscribe(cgm_t *c, cgm_chr_t chr, bool on)
@@ -708,6 +741,9 @@ static void g6_control(cgm_t *c, const uint8_t *p, size_t n, int64_t now)
         break;
     case 0x22: /* battery status */
         send(c, CGM_CHR_CONTROL, m, cgm_g6_battery_msg(st, now, m));
+        break;
+    case 0x50: /* backfill */
+        g6_backfill_request(c, p, n);
         break;
     case 0x4a: { /* version: firmware 1.6.5.25, expiry 90 days (Anubis 180) */
         static const uint8_t tmpl[17] = {0x4b, 0x00, 0x01, 0x06, 0x05, 0x19, 0xdf, 0x29, 0x00,

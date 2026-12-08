@@ -889,6 +889,82 @@ static void test_g6_xdrip_with_observer(void)
     CHECK(c.st.delivered == c.st.hist[c.st.n_hist - 1].seq);
 }
 
+/* Sends a 0x50 backfill request for [start, end] with this id. */
+static void request_backfill(cgm_t *c, uint8_t id, uint32_t start, uint32_t end)
+{
+    uint8_t m[18] = {0x50, 0x05, 0x02, id};
+    m[4] = (uint8_t)start, m[5] = (uint8_t)(start >> 8), m[6] = (uint8_t)(start >> 16), m[7] = (uint8_t)(start >> 24);
+    m[8] = (uint8_t)end, m[9] = (uint8_t)(end >> 8), m[10] = (uint8_t)(end >> 16), m[11] = (uint8_t)(end >> 24);
+    send_cmd(c, m, sizeof m);
+}
+
+/* An app in active mode (the Watch) asks for backfill itself with 0x50: the
+ * readings in its window come as frames with its id, then a 0x51 whose
+ * window, length and CRC match them. A window with no readings gets an empty
+ * 0x51. */
+static void test_g6_backfill_request(void)
+{
+    static cgm_t c;
+    cgm_state_t st;
+    memset(&fk, 0, sizeof fk);
+    fk.now = 1800000000;
+    cgm_state_fresh(&st, CGM_G6, "8G1234", fk.now);
+    cgm_init(&c, &st, &fio);
+    cgm_skip_warmup(&c);
+    cgm_set_glucose(&c, 100, 0);
+    run(&c, 4 * CGM_READING_INTERVAL);
+    CHECK(c.st.n_hist >= 4);
+    if (c.st.n_hist < 4) {
+        return;
+    }
+    connect(&c);
+    CHECK(login(&c, "8G1234", 0x01) && read_glucose(&c));
+
+    const cgm_reading_t *h = c.st.hist;
+    int last = c.st.n_hist - 1, first = last - 3;
+    uint32_t start = (uint32_t)(h[first].t - c.st.activated), end = (uint32_t)(h[last].t - c.st.activated);
+    clear_sent();
+    request_backfill(&c, 7, start, end);
+    uint8_t buf[512];
+    size_t total = 0;
+    int frames = 0;
+    for (int i = 0; i < fk.n_sent; i++) {
+        if (fk.sent[i].chr == CGM_CHR_BACKFILL) {
+            CHECK(fk.sent[i].p[0] == frames + 1 && fk.sent[i].p[1] == 7);
+            memcpy(buf + total, fk.sent[i].p, fk.sent[i].n);
+            total += fk.sent[i].n;
+            frames++;
+        }
+    }
+    int m = find(CGM_CHR_CONTROL, 0x51, 0);
+    CHECK(frames >= 1 && m >= 0);
+    if (m < 0) {
+        return;
+    }
+    const uint8_t *bm = fk.sent[m].p;
+    CHECK(fk.sent[m].n == 20 && crc_ok(bm, 20) && bm[3] == 7);
+    CHECK(le32(bm + 4) == start && le32(bm + 8) == end);
+    CHECK(le32(bm + 12) == total && le16(bm + 16) == cgm_crc16(buf, total));
+    uint8_t data[512];
+    size_t dn = 0;
+    for (size_t off = 0; off < total;) {
+        size_t fl = (total - off) >= 20 ? 20 : total - off;
+        memcpy(data + dn, buf + off + 2, fl - 2);
+        dn += fl - 2;
+        off += fl;
+    }
+    CHECK((dn - 4) / 8 == 4);
+    CHECK(le32(data + 4) == start && le32(data + 4 + 8 * 3) == end);
+    CHECK(le16(data + 4 + 4) == h[first].glucose);
+
+    /* A window before the session's readings: an empty 0x51, no frames. */
+    clear_sent();
+    request_backfill(&c, 8, 0, 1);
+    CHECK(fk.n_sent == 1 && fk.sent[0].p[0] == 0x51 && crc_ok(fk.sent[0].p, 20));
+    CHECK(fk.sent[0].p[3] == 8 && le32(fk.sent[0].p + 12) == 0);
+    cgm_on_disconnect(&c);
+}
+
 void test_cgm_all(void)
 {
     test_formats();
@@ -901,6 +977,7 @@ void test_cgm_all(void)
     test_g6_passive_reconnect_loop();
     test_g6_lone_passive();
     test_g6_xdrip_with_observer();
+    test_g6_backfill_request();
     test_g6_battery_anubis();
     test_status();
     test_person();
