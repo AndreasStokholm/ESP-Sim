@@ -297,6 +297,7 @@ static void save(cgm_t *c)
 static void send(cgm_t *c, cgm_chr_t chr, const uint8_t *p, size_t n)
 {
     if (c->connected) {
+        logf_(c, "tx chr %d: %02x... (%u bytes)", (int)chr, n ? p[0] : 0, (unsigned)n);
         c->io->send(c->io->ctx, chr, p, n);
     }
 }
@@ -555,6 +556,7 @@ static void send_backfill(cgm_t *c)
 
 void cgm_on_subscribe(cgm_t *c, cgm_chr_t chr, bool on)
 {
+    logf_(c, "%s chr %d", on ? "subscribe" : "unsubscribe", (int)chr);
     c->last_activity = c->io->now(c->io->ctx);
     if (!on) {
         return;
@@ -686,6 +688,7 @@ void cgm_on_write(cgm_t *c, cgm_chr_t chr, const uint8_t *p, size_t n)
     if (n == 0) {
         return;
     }
+    logf_(c, "rx chr %d: %02x... (%u bytes)", (int)chr, p[0], (unsigned)n);
     if (chr == CGM_CHR_AUTH) {
         if (p[0] == 0x01 && n >= 9 && c->st.kind == CGM_G6) {
             /* AuthRequestTx: 01 token(8) slot. Answer 03 hash(token) challenge. */
