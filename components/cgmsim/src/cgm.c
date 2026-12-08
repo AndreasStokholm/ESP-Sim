@@ -488,7 +488,10 @@ static void send_backfill(cgm_t *c)
     }
     /* G6: a 4-byte header and 8-byte records, cut into 20-byte frames that
      * start with their number and the backfill's id; then 0x51 on control. */
-    uint8_t buf[4 + 8 * CGM_HISTORY] = {0};
+    /* Static: this runs on the BLE host task, whose 4 KB stack a ~650-byte
+     * pair of buffers overflows. Callers hold the CGM's mutex. */
+    static uint8_t buf[4 + 8 * CGM_HISTORY];
+    memset(buf, 0, sizeof buf);
     size_t n = 4;
     for (int i = first; i <= last; i++) {
         const cgm_reading_t *h = &st->hist[i];
@@ -498,7 +501,7 @@ static void send_backfill(cgm_t *c)
         buf[n + 7] = (uint8_t)h->trend;
         n += 8;
     }
-    uint8_t frames[sizeof buf + 2 * 32];
+    static uint8_t frames[sizeof buf + 2 * 32];
     size_t total = 0;
     uint8_t frame_no = 1;
     for (size_t off = 0; off < n; off += 18) {
