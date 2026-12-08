@@ -621,23 +621,40 @@ static void test_g6_force(void)
     cgm_set_glucose(&c, 100, 50);
     run(&c, CGM_READING_INTERVAL);
     CHECK(c.st.glucose == 125); /* +5 mg/dL a minute, a reading every 5 */
-    for (int k = 0; k < 3; k++) {
+    /* The phone has what there is, so the forced readings are all it asks for. */
+    connect(&c);
+    cgm_on_subscribe(&c, CGM_CHR_AUTH, true);
+    cgm_on_subscribe(&c, CGM_CHR_CONTROL, true);
+    cgm_on_disconnect(&c);
+    uint32_t seq = c.st.hist[c.st.n_hist - 1].seq;
+    int distinct = 0, last_g = -1;
+    for (int k = 0; k < 8; k++) {
         cgm_force_advertise(&c);
         CHECK(fk.advertising);
         cgm_force_reading(&c);
+        const cgm_reading_t *r = &c.st.hist[c.st.n_hist - 1];
+        CHECK(r->seq == seq + 1 + (uint32_t)k && r->glucose >= 40 && r->glucose <= 400);
+        CHECK(r->t == (uint32_t)fk.now);
+        distinct += r->glucose != last_g;
+        last_g = r->glucose;
         connect(&c);
         clear_sent();
         cgm_on_subscribe(&c, CGM_CHR_AUTH, true);
         cgm_on_subscribe(&c, CGM_CHR_CONTROL, true);
         cgm_on_subscribe(&c, CGM_CHR_BACKFILL, true);
-        CHECK(find(CGM_CHR_CONTROL, 0x4f, 0) >= 0);
+        int g = find(CGM_CHR_CONTROL, 0x4f, 0);
+        CHECK(g >= 0 && le16(fk.sent[g].p + 10) == r->glucose);
         int frames = 0;
         for (int i = 0; i < fk.n_sent; i++) {
             frames += fk.sent[i].chr == CGM_CHR_BACKFILL;
         }
-        CHECK(frames == 0); /* the latest reading only: no backfill of the history */
+        CHECK(frames == 0 || k > 0); /* nothing else was missed on the first */
         cgm_on_disconnect(&c);
     }
+    CHECK(distinct >= 6); /* random, not the same each time */
+    /* The schedule goes on after them, with a later reading. */
+    run(&c, CGM_READING_INTERVAL);
+    CHECK(c.st.hist[c.st.n_hist - 1].seq > seq + 8);
 }
 
 /* ---- an app that reconnects at once must not keep a G6 advertising for ever ---------- */
@@ -668,7 +685,7 @@ static void test_g6_bounce_loop(void)
         cgm_on_disconnect(&c);
         bounces++;
     }
-    CHECK(!fk.advertising && bounces <= 6); /* the receiver's 10 s grace, not the whole window */
+    CHECK(!fk.advertising && bounces <= 2); /* two bounces, then no more waiting for a receiver */
 }
 
 void test_cgm_all(void)

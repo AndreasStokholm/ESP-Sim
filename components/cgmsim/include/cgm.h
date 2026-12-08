@@ -164,6 +164,7 @@ typedef struct {
     int64_t connected_at, last_activity;
     uint32_t prev_delivered;  /* this connection's slot's last reading when it began */
     uint8_t slot;             /* G6: 0x01 receiver, 0x02 phone app (also a passive client) */
+    int bounces;              /* G6: links hung up on this reading for already having it */
     bool bounced;             /* G6: we hung up because this slot already had the reading */
     bool slot_named;          /* G6: this connection's AuthRequestTx said its slot */
     uint32_t pushed_seq;      /* the reading pushed on subscribe before a login (0 none):
@@ -202,7 +203,7 @@ void cgm_set_signal_loss(cgm_t *c, bool on);
 void cgm_skip_warmup(cgm_t *c);
 /* Advertise for a window now, though nothing is due (and despite signal loss). */
 void cgm_force_advertise(cgm_t *c);
-/* Treat the latest reading as unsent, to every slot, and advertise for it. */
+/* Make a reading now with a random glucose (40-400), and advertise for it. */
 void cgm_force_reading(cgm_t *c);
 /* The virtual person (CGM_PATTERN_PERSON). 0 keeps a value as it is. */
 void cgm_set_pattern(cgm_t *c, cgm_pattern_t pattern, cgm_insulin_t source, uint16_t isf, uint16_t icr,

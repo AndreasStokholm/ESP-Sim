@@ -294,7 +294,7 @@ static void make_reading(cgm_t *c, uint32_t n, int64_t now)
     cgm_state_t *st = &c->st;
     cgm_reading_t r = {
         .t = (uint32_t)(st->activated + (int64_t)n * CGM_READING_INTERVAL),
-        .seq = n + 1,
+        .seq = st->n_hist && st->hist[st->n_hist - 1].seq > n ? st->hist[st->n_hist - 1].seq + 1 : n + 1, /* past a forced one */
         .state = cgm_current_state(st, now),
         .trend = st->trend,
     };
@@ -367,6 +367,7 @@ void cgm_tick(cgm_t *c)
         make_reading(c, n, now);
         st->next_n = n + 1;
         save(c);
+        c->bounces = 0;
         c->window_end = now + WINDOW;
         c->rx_until = c->window_end; /* until a link ends: either slot may come first */
     }
@@ -665,6 +666,9 @@ void cgm_on_write(cgm_t *c, cgm_chr_t chr, const uint8_t *p, size_t n)
                 logf_(c, "slot %u already has reading %u: hanging up", (unsigned)c->slot, (unsigned)r->seq);
                 c->pushed_seq = 0;
                 c->bounced = true;
+                if (++c->bounces >= 2) {
+                    c->rx_until = now; /* an app that keeps coming back: stop waiting for a receiver */
+                }
                 c->io->disconnect(c->io->ctx);
                 return;
             }
@@ -751,13 +755,18 @@ void cgm_force_reading(cgm_t *c)
     if (st->kind == CGM_OFF || st->kind == CGM_AIR) {
         return;
     }
-    if (st->n_hist == 0) {
-        cgm_tick(c);
+    /* An extra reading, stamped now, with a random glucose. The schedule is not
+     * touched; the next reading's seq just carries on past this one. */
+    make_reading(c, st->n_hist ? latest(c)->seq : 0, now);
+    cgm_reading_t *r = &st->hist[st->n_hist - 1];
+    r->t = (uint32_t)now;
+    if (r->state == CGM_STATE_OK) {
+        uint8_t rnd[2];
+        dash_random(rnd, sizeof rnd);
+        r->glucose = (uint16_t)(40 + ((rnd[0] << 8) | rnd[1]) % 361);
+        logf_(c, "forced reading %u: %u mg/dL", (unsigned)r->seq, (unsigned)r->glucose);
     }
-    /* Only the latest is unsent: zero would backfill the whole history in one go. */
-    uint32_t before = latest(c) ? latest(c)->seq - 1 : 0;
-    st->delivered = before;
-    st->delivered_rx = before;
+    c->bounces = 0;
     c->window_end = now + WINDOW;
     c->rx_until = c->window_end;
     c->force_until = 0;

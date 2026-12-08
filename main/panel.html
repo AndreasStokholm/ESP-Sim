@@ -483,7 +483,7 @@ $('g7New').onclick = ()=>{ if(!sure('Start a new G7 sensor? It makes a new pairi
 $('cgmStateSet').onclick = ()=>{ cgmEdited.cgmStateIn=false; cgmSend({command:'cgmState', state:+$('cgmStateIn').value}, 'State set'); };
 $('cgmSkip').onclick = ()=>cgmSend({command:'cgmSkipWarmup'}, 'Warm-up skipped');
 $('cgmAdv').onclick = ()=>cgmSend({command:'cgmForceAdvertise'}, 'Advertising for a minute');
-$('cgmSend').onclick = ()=>cgmSend({command:'cgmForceReading'}, 'Latest reading marked unsent');
+$('cgmSend').onclick = ()=>cgmSend({command:'cgmForceReading'}, 'Sent a random reading');
 $('cgmLoss').onchange = ()=>cgmSend({command:'cgmSignalLoss', on:$('cgmLoss').checked}, $('cgmLoss').checked ? 'Signal lost' : 'Signal back');
 
 /* The source box: the four ways to make glucose, each with its own settings. */
