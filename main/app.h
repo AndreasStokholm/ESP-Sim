@@ -69,8 +69,12 @@ void air_app_on_encrypted(int slot, const air_peer_t *id, bool authenticated);
 int air_app_on_write(int slot, air_chr_t chr, const uint8_t *p, size_t n);
 size_t air_app_on_read(int slot, air_chr_t chr, uint8_t *out, size_t cap);
 
-/* main.c: the pod's state, read-only (the CGM's virtual person reads its deliveries). */
+/* main.c: the pod's state, read-only (the CGM's virtual person reads its
+ * deliveries); NULL when the board is another pump. */
 const dash_state_t *pod_state(void);
+/* The panel's pump switch to a pod: a new one of this type when the type
+ * changes, or always with always_new; saved for the next boot. */
+void pod_select_type(dash_pod_type_t type, bool always_new);
 
 /* display.c: the board's own screen, if it has one (CONFIG_ESPSIM_DISPLAY):
  * the network, then each running simulator in turn. */

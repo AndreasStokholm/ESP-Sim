@@ -73,6 +73,9 @@ static int64_t pump_insulin(void *ctx)
         return ypso_app_delivered();
     }
     const dash_state_t *p = pod_state();
+    if (!p) {
+        return 0; /* a Medtrum base: its delivery is not modelled */
+    }
     int64_t now = (int64_t)time(NULL);
     if (pod_basal_last && p->paired && p->basal_active && !p->fault && p->reservoir > 0) {
         int64_t dt = now - pod_basal_last;

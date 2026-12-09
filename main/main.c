@@ -24,7 +24,9 @@
 
 static const char *TAG = "esp-sim";
 
-static dash_pod_t pod;
+/* Made when the board is a pod, and only then: as any other pump the board
+ * keeps this memory. */
+static dash_pod_t *pod;
 static dash_state_t restored;
 static SemaphoreHandle_t pod_mu;
 
@@ -123,7 +125,30 @@ static void clock_task(void *arg)
 
 const dash_state_t *pod_state(void)
 {
-    return &pod.st;
+    return pod ? &pod->st : NULL;
+}
+
+/* The panel's pump switch, to a pod of this type: a new pod when the type
+ * changes, or always with always_new. A board that is not a pod now changes
+ * the pod it saved, which the next boot loads. */
+void pod_select_type(dash_pod_type_t type, bool always_new)
+{
+    if (pod) {
+        if (always_new || type != pod->st.pod_type) {
+            dash_pod_set_type(pod, type);
+        }
+        return;
+    }
+    dash_state_t *st = malloc(sizeof *st);
+    if (!st) {
+        return;
+    }
+    if (always_new || !store_load_state(st) || !dash_state_valid(st) || st->pod_type != type) {
+        dash_state_fresh(st, now_ms(NULL), type);
+        store_save_state(NULL, st);
+        ESP_LOGI(TAG, "a new %s pod for the next boot", type == DASH_POD_O5 ? "Omnipod 5" : "DASH");
+    }
+    free(st);
 }
 
 /* Units from pulses of 0.05 U, as "120.50U" */
@@ -135,11 +160,14 @@ static void units(char *out, size_t cap, unsigned pulses, const char *after)
 
 void pod_display_status(sim_status_t *s)
 {
+    if (!pod) {
+        return;
+    }
     xSemaphoreTake(pod_mu, portMAX_DELAY);
-    uint8_t type = pod.st.pod_type, fault = pod.st.fault;
-    bool paired = pod.st.paired;
-    int8_t progress = pod.st.progress;
-    unsigned reservoir = pod.st.reservoir;
+    uint8_t type = pod->st.pod_type, fault = pod->st.fault;
+    bool paired = pod->st.paired;
+    int8_t progress = pod->st.progress;
+    unsigned reservoir = pod->st.reservoir;
     xSemaphoreGive(pod_mu);
 
     snprintf(s->name, sizeof s->name, "%s", type == DASH_POD_O5 ? "O5" : "DASH");
@@ -167,7 +195,7 @@ void pod_display_status(sim_status_t *s)
 
 static void pod_task(void *arg)
 {
-    dash_pod_run(&pod);
+    dash_pod_run(pod);
     vTaskDelete(NULL);
 }
 
@@ -185,19 +213,26 @@ void app_main(void)
     bool have = store_load_state(&restored);
     set_clock(have);
     pod_mu = xSemaphoreCreateMutex();
-    dash_pod_init(&pod, &io, have ? &restored : NULL);
-    if (have) {
-        ESP_LOGI(TAG, "restored the %s pod: %s, progress %d, reservoir %.2f U",
-                 pod.st.pod_type == DASH_POD_O5 ? "Omnipod 5" : "DASH", pod.st.paired ? "paired" : "not paired",
-                 pod.st.progress, pod.st.reservoir * 0.05);
-    } else {
-        ESP_LOGI(TAG, "a new DASH pod: not paired, 150 U (the control panel switches it to Omnipod 5)");
-        store_save_state(NULL, &pod.st);
+    uint8_t pump = store_load_pump();
+    if (pump == PUMP_POD) {
+        pod = calloc(1, sizeof *pod);
+        if (!pod) {
+            ESP_LOGE(TAG, "no memory for the pod");
+            abort();
+        }
+        dash_pod_init(pod, &io, have ? &restored : NULL);
+        if (have) {
+            ESP_LOGI(TAG, "restored the %s pod: %s, progress %d, reservoir %.2f U",
+                     pod->st.pod_type == DASH_POD_O5 ? "Omnipod 5" : "DASH", pod->st.paired ? "paired" : "not paired",
+                     pod->st.progress, pod->st.reservoir * 0.05);
+        } else {
+            ESP_LOGI(TAG, "a new DASH pod: not paired, 150 U (the control panel switches it to Omnipod 5)");
+            store_save_state(NULL, &pod->st);
+        }
     }
 
     /* The pump: an Omnipod pod, a YpsoPump or a Medtrum base. One at a time;
      * the panel switches between them, with a restart. */
-    uint8_t pump = store_load_pump();
     if (pump == PUMP_YPSO) {
         ypso_app_start();
         char name[24];
@@ -221,7 +256,7 @@ void app_main(void)
         medtrum_app_start();
     }
     xTaskCreatePinnedToCore(clock_task, "clock", 3072, NULL, 2, NULL, tskNO_AFFINITY);
-    panel_start(&pod);
+    panel_start(pod);
     if (pump == PUMP_POD) {
         xTaskCreatePinnedToCore(pod_task, "pod", 12288, NULL, 5, NULL, tskNO_AFFINITY);
     }
