@@ -26,15 +26,20 @@ test: dash_tests
 #   make -C test/host medtrum
 MED_CFLAGS := -O1 -g -fsanitize=address,undefined -std=c11 -D_DEFAULT_SOURCE $(WARN) -I$(MED)/include -I.
 
-medtrum: medtrum_tests draw_tests serial_tests
+medtrum: medtrum_tests medtrum_log_tests draw_tests serial_tests
 	./medtrum_tests
+	./medtrum_log_tests
 	./draw_tests
 	./serial_tests
 
 # The core byte vectors, the delivery draw and the serial/model helpers. The
 # serial test pins main/medtrum_serial.h, the same header the panel uses.
-medtrum_tests: test_medtrum.c $(wildcard $(MED)/src/*.c) $(wildcard $(MED)/include/*.h) test.h
+medtrum_tests: test_medtrum.c $(wildcard $(MED)/src/*.[ch]) $(wildcard $(MED)/include/*.h) test.h
 	$(CC) $(MED_CFLAGS) -o $@ test_medtrum.c $(wildcard $(MED)/src/*.c)
+
+# The record log: what the patch writes, when, and how GET_RECORD answers.
+medtrum_log_tests: test_medtrum_log.c $(wildcard $(MED)/src/*.[ch]) $(wildcard $(MED)/include/*.h) test.h
+	$(CC) $(MED_CFLAGS) -o $@ test_medtrum_log.c $(wildcard $(MED)/src/*.c)
 
 draw_tests: test_draw.c $(wildcard $(MED)/src/*.c) $(wildcard $(MED)/include/*.h) test.h
 	$(CC) $(MED_CFLAGS) -o $@ test_draw.c $(wildcard $(MED)/src/*.c)
@@ -72,6 +77,14 @@ dns: dns_tests
 dns_tests: test_dns.c ../../main/dns_answer.c ../../main/dns_answer.h test.h
 	$(CC) $(DNS_CFLAGS) -o $@ test_dns.c ../../main/dns_answer.c
 
+# The status screen's picture: pure C, plain cc. SHOW=1 prints the frames.
+#   make -C test/host screen
+screen: screen_tests
+	./screen_tests
+
+screen_tests: test_screen.c ../../main/screen.c ../../main/screen.h test.h
+	$(CC) $(DNS_CFLAGS) -o $@ test_screen.c ../../main/screen.c
+
 dash_tests: $(SRCS) $(wildcard $(CORE)/include/*.h) $(wildcard $(CGM)/include/*.h) $(wildcard $(YPSO)/include/*.h) $(wildcard golden_*.h) host_io.h $(OUT)/libmbedcrypto.a
 	$(CC) $(CFLAGS) $(WARN) -o $@ $(SRCS) $(OUT)/libmbedcrypto.a -lpthread -lm
 
@@ -83,6 +96,6 @@ $(OUT)/libmbedcrypto.a: $(MBED_OBJS)
 	ar rcs $@ $^
 
 clean:
-	rm -f dash_tests medtrum_tests draw_tests serial_tests portal_tests dns_tests bond_tests
+	rm -f dash_tests medtrum_tests draw_tests serial_tests portal_tests dns_tests bond_tests screen_tests
 
-.PHONY: test medtrum portal dns bonds clean
+.PHONY: test medtrum portal dns bonds screen clean

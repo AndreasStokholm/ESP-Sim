@@ -9,6 +9,7 @@
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -41,6 +42,13 @@ static void log_line(void *ctx, const char *msg)
     ESP_LOGI(TAG, "%s", msg);
 }
 
+/* Each subscribe, write and notification. Compiled out unless the build's
+ * CONFIG_LOG_MAXIMUM_LEVEL is DEBUG; then esp_log_level_set("cgm", ESP_LOG_DEBUG). */
+static void debug_line(void *ctx, const char *msg)
+{
+    ESP_LOGD(TAG, "%s", msg);
+}
+
 static int32_t utc_offset(void *ctx)
 {
     time_t t = time(NULL);
@@ -65,6 +73,9 @@ static int64_t pump_insulin(void *ctx)
         return ypso_app_delivered();
     }
     const dash_state_t *p = pod_state();
+    if (!p) {
+        return 0; /* a Medtrum base: its delivery is not modelled */
+    }
     int64_t now = (int64_t)time(NULL);
     if (pod_basal_last && p->paired && p->basal_active && !p->fault && p->reservoir > 0) {
         int64_t dt = now - pod_basal_last;
@@ -102,6 +113,7 @@ static const cgm_io_t io = {
     .now = now_s,
     .save = store_save_cgm,
     .log = log_line,
+    .debug = debug_line,
     .utc_offset = utc_offset,
     .pump_insulin = pump_insulin,
     .on_reading = on_reading,
@@ -196,6 +208,78 @@ size_t cgm_app_on_read(cgm_chr_t chr, uint8_t *out, size_t cap)
     size_t n;
     LOCKED(n = cgm_on_read(&cgm, chr, out, cap));
     return n;
+}
+
+bool cgm_app_display_status(sim_status_t *s)
+{
+    uint8_t kind, state;
+    bool connected, signal_loss;
+    uint16_t glucose = 0;
+    char id[sizeof cgm.st.id];
+    uint32_t pin = 0;
+    bool ended = false;
+    LOCKED({
+        kind = cgm.st.kind;
+        memcpy(id, cgm.st.id, sizeof id);
+        state = cgm_current_state(&cgm.st, now_s(NULL));
+        connected = cgm.connected;
+        signal_loss = cgm.st.signal_loss;
+        if (cgm.st.n_hist) {
+            glucose = cgm.st.hist[cgm.st.n_hist - 1].glucose;
+        }
+        if (kind == CGM_AIR) {
+            /* The Air has its own links, and its own end */
+            connected = false;
+            for (int i = 0; i < AIR_CONNS; i++) {
+                connected |= air.conn[i].used;
+            }
+            pin = air.st.pin;
+            ended = air.st.ended;
+        }
+    });
+    if (kind == CGM_OFF) {
+        return false;
+    }
+    snprintf(s->name, sizeof s->name, "%s", kind == CGM_G6 ? "G6" : kind == CGM_G7 ? "G7" : "Air");
+    s->connected = connected;
+    /* The pairing code: a G6's transmitter ID (typed into the app), what
+     * follows DXCM in a G7's name, or an Air's 6-digit PIN */
+    id[sizeof id - 1] = 0;
+    if (kind == CGM_AIR) {
+        snprintf(s->code, sizeof s->code, "%06lu", (unsigned long)(pin % 1000000));
+        snprintf(s->code_label, sizeof s->code_label, "pin");
+    } else {
+        snprintf(s->code, sizeof s->code, "%s", id);
+        snprintf(s->code_label, sizeof s->code_label, "tx");
+    }
+    if (ended) {
+        snprintf(s->state, sizeof s->state, "ended");
+        return true;
+    }
+    const char *w;
+    switch (state) {
+    case CGM_STATE_OK: w = NULL; break;
+    case CGM_STATE_WARMUP: w = "warmup"; break;
+    case CGM_STATE_STOPPED: w = "stopped"; break;
+    case CGM_STATE_G6_SESSION_FAILURE: w = "sess failed"; break;
+    case CGM_STATE_G7_TEMPORARY_ISSUE: w = "temp issue"; break;
+    case CGM_STATE_G7_EXPIRED: w = "expired"; break;
+    case CGM_STATE_G7_FAILED: w = "failed"; break;
+    case CGM_STATE_G7_SESSION_ENDED: w = "ended"; break;
+    default:
+        snprintf(s->state, sizeof s->state, "state %u", state);
+        return true;
+    }
+    if (signal_loss) {
+        snprintf(s->state, sizeof s->state, "signal loss");
+    } else if (w) {
+        snprintf(s->state, sizeof s->state, "%s", w);
+    } else if (glucose) {
+        snprintf(s->state, sizeof s->state, "%u mg/dL", glucose);
+    } else {
+        snprintf(s->state, sizeof s->state, "no reading");
+    }
+    return true;
 }
 
 size_t cgm_app_status_json(char *out, size_t cap)
@@ -419,7 +503,7 @@ static const char *air_command(const char *cmd, const char *body)
 
 /* {"command": "cgmNew", "kind": 0|6|7|10, "id": "81AB7Q", "serial", "pin"},
  * "cgmGlucose" {glucose, trend}, "cgmState" {state}, "cgmSignalLoss" {on},
- * "cgmSkipWarmup", and the Air's "air..." commands.
+ * "cgmSkipWarmup", "cgmAnubis" {on}, "cgmBattery" {level 0-2}, "cgmForceAdvertise", "cgmStopAdvertise", "cgmForceReading", and the Air's "air..." commands.
  * Returns NULL, or what was wrong. */
 const char *cgm_app_command(const char *body)
 {
@@ -525,6 +609,22 @@ const char *cgm_app_command(const char *body)
             return "minutes is 5 to 240";
         }
         LOCKED(cgm_exercise(&cgm, (uint16_t)a));
+    } else if (strcmp(cmd, "cgmAnubis") == 0) {
+        if (!json_number(body, "on", &a)) {
+            return "want {\"on\": true|false}";
+        }
+        LOCKED(cgm_set_anubis(&cgm, a != 0));
+    } else if (strcmp(cmd, "cgmBattery") == 0) {
+        if (!json_number(body, "level", &a) || a < 0 || a > 2) {
+            return "level is 0 (normal), 1 (low) or 2 (very low)";
+        }
+        LOCKED(cgm_set_battery(&cgm, (cgm_battery_t)a));
+    } else if (strcmp(cmd, "cgmForceAdvertise") == 0) {
+        LOCKED(cgm_force_advertise(&cgm));
+    } else if (strcmp(cmd, "cgmStopAdvertise") == 0) {
+        LOCKED(cgm_stop_advertise(&cgm));
+    } else if (strcmp(cmd, "cgmForceReading") == 0) {
+        LOCKED(cgm_force_reading(&cgm));
     } else if (strcmp(cmd, "cgmSkipWarmup") == 0) {
         LOCKED(cgm_skip_warmup(&cgm));
     } else {
