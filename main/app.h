@@ -79,7 +79,7 @@ void display_start(uint8_t pump);
 void pod_display_status(sim_status_t *s);
 void ypso_app_display_status(sim_status_t *s);
 void medtrum_app_display_status(sim_status_t *s);
-bool cgm_app_display_status(sim_status_t *s); /* false: no sensor (CGM off) */
+bool cgm_app_display_status(sim_status_t *s); /* false: no sensor (CGM off); also the CareSens Air */
 
 /* medtrum_app.c: the simulated Medtrum Nano patch. */
 #define MEDTRUM_STATE_MAGIC 0x4d445452u /* "MDTR" */

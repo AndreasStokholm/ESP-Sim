@@ -113,6 +113,7 @@ int main(void)
     snprintf(info.ssid, sizeof info.ssid, "LabNet");
     screen_render(a, &info, SCREEN_PERIOD_MS);
     snprintf(info.sims[1].code, sizeof info.sims[1].code, "4F");
+    snprintf(info.sims[1].code_label, sizeof info.sims[1].code_label, "tx");
     screen_render(b, &info, SCREEN_PERIOD_MS);
     show("3 s: the G7, with its code", b);
     CHECK(!same(a, b, 22, 29));
@@ -124,13 +125,24 @@ int main(void)
     CHECK(same(a, b, 22, 29)); /* connected: "G7 conn", code or not */
     info.sims[1].connected = false;
 
-    /* A G6's 6-character code: "G6 code 81AB7Q" is too wide, so it scrolls */
+    /* A G6's 6-character code, labelled: "G6 tx 81AB7Q" just fits, no scrolling */
     snprintf(info.sims[1].name, sizeof info.sims[1].name, "G6");
     snprintf(info.sims[1].code, sizeof info.sims[1].code, "81AB7Q");
-    CHECK(screen_text_width("G6 code 81AB7Q") > SCREEN_W);
+    snprintf(info.sims[1].code_label, sizeof info.sims[1].code_label, "tx");
+    CHECK(screen_text_width("G6 tx 81AB7Q") <= SCREEN_W);
     screen_render(a, &info, SCREEN_PERIOD_MS + 100);
     screen_render(b, &info, 2 * SCREEN_PERIOD_MS - 1);
-    show("the G6, with its code, scrolled to the end", b);
+    show("the G6, with its transmitter ID", b);
+    CHECK(same(a, b, 22, 37));
+
+    /* An Air's PIN: "Air pin 123456" is 2 characters too wide, so it scrolls */
+    snprintf(info.sims[1].name, sizeof info.sims[1].name, "Air");
+    snprintf(info.sims[1].code, sizeof info.sims[1].code, "123456");
+    snprintf(info.sims[1].code_label, sizeof info.sims[1].code_label, "pin");
+    CHECK(screen_text_width("Air pin 123456") > SCREEN_W);
+    screen_render(a, &info, SCREEN_PERIOD_MS + 100);
+    screen_render(b, &info, 2 * SCREEN_PERIOD_MS - 1);
+    show("the Air, with its PIN, scrolled to the end", b);
     CHECK(left(a, 22, 29) == 0);
     CHECK(!same(a, b, 22, 29));
     CHECK(same(a, b, 31, 37));

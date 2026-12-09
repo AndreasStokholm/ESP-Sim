@@ -35,9 +35,9 @@ An ESP32-C3 with 4 MB of flash works too, with less room to spare:
   of 10. That is a little slower, and does not turn anything off. It keeps
   the last 16 KB of log for `GET /log`, not 32 KB (`CONFIG_ESPSIM_LOG_KB`).
   The log prints free heap, and its lowest point since boot, every five
-  minutes: watch it if you add features. With a pod, a G7, the screen and
-  a phone connecting, about 49 KB is free; under heavy control-panel use it
-  has gone down to 25 KB.
+  minutes: watch it if you add features. With a pod, a CGM, the screen and
+  a phone connecting, about 44 KB is free; under heavy control-panel use it
+  has gone down to 22 KB.
 - **Flash.** `partitions_4mb.csv` has the same layout as `partitions.csv`,
   with two 1.94 MB app slots instead of 3 MB. Firmware over Wi-Fi still works.
 - **Screen.** Some C3 boards have a 0.42" SSD1306 OLED (72x40) on I2C, at
@@ -49,8 +49,9 @@ An ESP32-C3 with 4 MB of flash works too, with less room to spare:
     with a phone connected or `adv` while it waits for one, then its state
     (`unpaired`, `120.50U left`, `142 mg/dL`, a YpsoPump's pairing `PIN`).
     A CGM waiting for a phone shows its pairing code instead of `adv`: a
-    G6's transmitter ID (`G6 code 81AB7Q`), or a G7's 2 characters after
-    `DXCM` (`G7 code 4F`: it advertises as `DXCM4F`).
+    G6's transmitter ID (`G6 tx 81AB7Q`), a G7's 2 characters after `DXCM`
+    (`G7 tx 4F`: it advertises as `DXCM4F`), or a CareSens Air's 6-digit
+    PIN (`Air pin 123456`).
 
   Text too long for the screen scrolls across. The S3 build has it off; turn
   it on, or change the pins, under ESP-Sim in `idf.py menuconfig`
@@ -258,8 +259,8 @@ from ESP-IDF's copy. They check:
 - a whole run against a simulated phone: pairing, a session, commands,
   control-panel faults, a reconnect, a bad message, and deactivation.
 
-The portal and DNS lanes are separate: they need neither mbedTLS nor ESP-IDF,
-so they build with plain `cc`.
+The portal, DNS and screen lanes are separate: they need neither mbedTLS nor
+ESP-IDF, so they build with plain `cc`.
 
 | Lane | Command | Covers |
 |---|---|---|
@@ -268,6 +269,7 @@ so they build with plain `cc`.
 | Captive portal | `make -C test/host portal` | The portal decision matrix: Apple/Android/Windows probes, `/fwlink`, root and cookie, `/setup`, methods, NULL inputs |
 | Bonds | `make -C test/host bonds` | Which bonds a pump or CGM swap forgets: one half only, each device once, the mark taken off |
 | DNS | `make -C test/host dns` | The DNS answer builder: compression pointer, trailing dot, non-A, truncated query, echoed id |
+| Screen | `make -C test/host screen` | The status screen's picture: the lines, the turns, scrolling, pairing codes (`SHOW=1` prints the frames) |
 
 ## Omnipod 5
 

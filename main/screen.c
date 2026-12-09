@@ -140,9 +140,9 @@ void screen_render(uint8_t fb[SCREEN_BYTES], const screen_info_t *info, uint32_t
     /* Each simulator in turn */
     if (info->n_sims) {
         const sim_status_t *s = &info->sims[turn % (info->n_sims > SCREEN_MAX_SIMS ? SCREEN_MAX_SIMS : info->n_sims)];
-        char head[sizeof s->name + sizeof s->code + 8];
+        char head[sizeof s->name + sizeof s->code_label + sizeof s->code + 8];
         if (s->code[0] && !s->connected) {
-            snprintf(head, sizeof head, "%s code %s", s->name, s->code);
+            snprintf(head, sizeof head, "%s %s %s", s->name, s->code_label[0] ? s->code_label : "code", s->code);
         } else {
             snprintf(head, sizeof head, "%s %s", s->name, s->connected ? "conn" : "adv");
         }

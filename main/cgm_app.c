@@ -205,6 +205,8 @@ bool cgm_app_display_status(sim_status_t *s)
     bool connected, signal_loss;
     uint16_t glucose = 0;
     char id[sizeof cgm.st.id];
+    uint32_t pin = 0;
+    bool ended = false;
     LOCKED({
         kind = cgm.st.kind;
         memcpy(id, cgm.st.id, sizeof id);
@@ -214,16 +216,35 @@ bool cgm_app_display_status(sim_status_t *s)
         if (cgm.st.n_hist) {
             glucose = cgm.st.hist[cgm.st.n_hist - 1].glucose;
         }
+        if (kind == CGM_AIR) {
+            /* The Air has its own links, and its own end */
+            connected = false;
+            for (int i = 0; i < AIR_CONNS; i++) {
+                connected |= air.conn[i].used;
+            }
+            pin = air.st.pin;
+            ended = air.st.ended;
+        }
     });
     if (kind == CGM_OFF) {
         return false;
     }
-    snprintf(s->name, sizeof s->name, "%s", kind == CGM_G6 ? "G6" : "G7");
+    snprintf(s->name, sizeof s->name, "%s", kind == CGM_G6 ? "G6" : kind == CGM_G7 ? "G7" : "Air");
     s->connected = connected;
-    /* The pairing code: a G6's transmitter ID (typed into the app), or what
-     * follows DXCM in a G7's name */
+    /* The pairing code: a G6's transmitter ID (typed into the app), what
+     * follows DXCM in a G7's name, or an Air's 6-digit PIN */
     id[sizeof id - 1] = 0;
-    snprintf(s->code, sizeof s->code, "%s", id);
+    if (kind == CGM_AIR) {
+        snprintf(s->code, sizeof s->code, "%06lu", (unsigned long)(pin % 1000000));
+        snprintf(s->code_label, sizeof s->code_label, "pin");
+    } else {
+        snprintf(s->code, sizeof s->code, "%s", id);
+        snprintf(s->code_label, sizeof s->code_label, "tx");
+    }
+    if (ended) {
+        snprintf(s->state, sizeof s->state, "ended");
+        return true;
+    }
     const char *w;
     switch (state) {
     case CGM_STATE_OK: w = NULL; break;
