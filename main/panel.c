@@ -177,6 +177,9 @@ bool panel_ap_active(void)
 
 static esp_err_t send_status(httpd_req_t *req)
 {
+    if (!the_pod) {
+        return httpd_resp_send_404(req); /* the board is another pump */
+    }
     char json[1024];
     int n = dash_pod_status_json(the_pod, json, sizeof json);
     if (n < 0) {
@@ -222,7 +225,7 @@ static esp_err_t post_command(httpd_req_t *req)
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad request body");
         return ESP_OK;
     }
-    const char *err = dash_pod_panel_command(the_pod, body, (size_t)n);
+    const char *err = the_pod ? dash_pod_panel_command(the_pod, body, (size_t)n) : "the board is not a pod";
     if (err) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, err);
         return ESP_OK;
@@ -349,11 +352,7 @@ esp_err_t panel_post_ypso(httpd_req_t *req)
             /* The Medtrum base: nothing to prepare. medtrum_app_start() loads
              * the saved base, or makes a fresh one, on the next boot. */
         } else if (pod_type == 0 || pod_type == 1) {
-            char cmd[64];
-            snprintf(cmd, sizeof cmd, "{\"command\":\"setPodType\",\"value\":%ld}", pod_type);
-            if (boot_pump == PUMP_YPSO || pod_type != the_pod->st.pod_type) {
-                dash_pod_panel_command(the_pod, cmd, strlen(cmd));
-            }
+            pod_select_type(pod_type == 1 ? DASH_POD_O5 : DASH_POD_DASH, boot_pump == PUMP_YPSO);
         }
         if (pump != boot_pump) {
             /* Another kind of pump: the old one's bonds go, the CGM's stay. */
