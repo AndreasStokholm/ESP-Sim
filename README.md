@@ -36,8 +36,9 @@ An ESP32-C3 with 4 MB of flash works too, with less room to spare:
   the last 16 KB of log for `GET /log`, not 32 KB (`CONFIG_ESPSIM_LOG_KB`).
   The log prints free heap, and its lowest point since boot, every five
   minutes: watch it if you add features. With a pod, a CGM, the screen and
-  a phone connecting, about 44 KB is free; under heavy control-panel use it
-  has gone down to 22 KB.
+  a phone connecting, about 50 KB is free. Heavy control-panel use (several
+  requests at once, without a pause) takes it down for a moment: to 11 KB
+  in testing.
 - **Flash.** `partitions_4mb.csv` has the same layout as `partitions.csv`,
   with two 1.94 MB app slots instead of 3 MB. Firmware over Wi-Fi still works.
 - **Screen.** Some C3 boards have a 0.42" SSD1306 OLED (72x40) on I2C, at
