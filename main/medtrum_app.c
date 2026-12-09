@@ -700,7 +700,9 @@ const char *medtrum_app_command(const char *body)
             patch.sw_version[0] = 12;
             patch.sw_version[1] = 1;
             patch.sw_version[2] = 3;
-            medtrum_patch_set_state(&patch, MEDTRUM_STATE_FILLED);
+            /* A new patch starts idle, as one fresh from its box: the panel's
+             * state control moves it on to filled before the app can prime. */
+            medtrum_patch_set_state(&patch, MEDTRUM_STATE_IDLE);
             medtrum_patch_set_reservoir(&patch, (uint16_t)(MEDTRUM_DEFAULT_UNITS * 20));
             medtrum_patch_set_battery(&patch, 5901296);
             assign_patch_id();
