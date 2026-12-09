@@ -28,6 +28,9 @@ CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=251
 CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=24
 CONFIG_BT_NIMBLE_SVC_GAP_DEVICE_NAME=" :: Fake POD ::"
 CONFIG_BT_NIMBLE_LOG_LEVEL_WARNING=y
+# The CGM and pump callbacks run on the host task and format log lines there:
+# 4 KB overflowed.
+CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=8192
 
 # Wi-Fi alongside Bluetooth, for the control panel
 CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
